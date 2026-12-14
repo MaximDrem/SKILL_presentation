@@ -2,12 +2,16 @@
 'use strict';
 const { pyFixed, pyRound, pySum } = require("../numfmt.cjs");
 const { _composite, _contrast, _parse } = require("./qa.cjs");
-const { BOLD_K, HARD_1LINE, HARD_TOL, PT_PER_PX, _charW, _fontK, estimateNeed, _list } = require("./textfit.cjs");
+const { HARD_1LINE, HARD_TOL, estimateNeed, ptPerPx, textW, _list } = require("./textfit.cjs");
 
 const MIN_AREA = 400;
 const MIN_FRAC = 0.05;
 const IMG_MIN_FRAC = 0.25;
 const CANVAS_BG = 0.60;
+// Покрытие плашкой bounds текста: инсет-раскладки кладут бокс на пару px внутрь.
+const CONTAIN_TOL_PX = 2;
+// Сколько глифам дали выйти за край плашки без срабатывания (антиалиас-шум).
+const SPILL_TOL_PX = 3;
 
 const _obj = (x) => (x !== null && typeof x === "object" && !Array.isArray(x));
 
@@ -42,10 +46,10 @@ function _effBox(el) {
   const [needPt, , , nLines] = estimateNeed(el);
   let glyphH;
   if (_spillOver(el)) {
-    glyphH = needPt / PT_PER_PX;
+    glyphH = needPt / ptPerPx();
   } else {
     const lineH = maxSz * 1.25;
-    glyphH = ((Math.max(nLines, 1) - 1) * lineH + maxSz * 0.85) / PT_PER_PX;
+    glyphH = ((Math.max(nLines, 1) - 1) * lineH + maxSz * 0.85) / ptPerPx();
   }
   const effH = glyphH < h ? Math.min(h, glyphH) : h + (glyphH - h);
   const anchor = el.anchor || "t";
@@ -61,10 +65,12 @@ function _effBox(el) {
     const bold = runs.some((r) => r.b);
     let pwPt = 0.0;
     for (const r of runs) {
-      const mult = (r.sz || sz) * ((r.b || bold) ? BOLD_K : 1.0) * _fontK(r.font);
-      pwPt += pySum([...String(r.text)].map((c) => _charW(c))) * mult;
+      // Шрифтозависимая оценка (метрики семейства + консервативный запас для
+      // шрифтов вне таблицы) — ранее generic-константы без имени шрифта
+      // систематически недооценивали ширину.
+      pwPt += textW(String(r.text), r.sz || sz, !!(r.b) || bold, r.font);
     }
-    const pw = Math.min(w, pwPt / PT_PER_PX) + 10;
+    const pw = Math.min(w, pwPt / ptPerPx()) + 10;
     const align = p.align || "l";
     let px0;
     if (align === "ctr") px0 = x + (w - pw) / 2;
@@ -88,6 +94,27 @@ function _label(el) {
 function _isBgImage(el) {
   const [x, y, w, h] = el.bounds;
   return el.bleed === true || (w * h) >= 1280 * 720 * CANVAS_BG;
+}
+
+// Внутренняя («своя») плашка текста: минимальная по площади фигура, целиком
+// покрывающая bounds бокса. bleed-подложки и холсто-масштабные панели не
+// считаются карточками — вылезание за них не дефект композиции карточек.
+function _containerOf(t, shapes) {
+  const [x, y, w, h] = t.bounds;
+  let best = null;
+  let bestArea = null;
+  for (let i = 0; i < shapes.length; i++) {
+    const sh = shapes[i];
+    const [sx, sy, sw, shh] = sh.bounds;
+    const area = sw * shh;
+    if (area >= 1280 * 720 * CANVAS_BG) continue;
+    if (sx <= x + CONTAIN_TOL_PX && sy <= y + CONTAIN_TOL_PX &&
+        sx + sw >= x + w - CONTAIN_TOL_PX && sy + shh >= y + h - CONTAIN_TOL_PX &&
+        area > w * h * 1.05) {
+      if (bestArea === null || area < bestArea) { best = { el: sh, idx: i }; bestArea = area; }
+    }
+  }
+  return best;
 }
 
 function _fixHint(elA, elB, aid, bid, ax0, ay0, ax1, ay1, bx0, by0, bx1, by1) {
@@ -236,6 +263,39 @@ function overlapCheck(pages, underlays = null) {
         }
       }
     }
+
+    // ——— Вписанность в свою плашку: глифы текста, вложенного в карточку,
+    // обязаны оставаться внутри неё. Пары выше это не ловят (плашка и должна
+    // лежать под своим текстом), а рендер-verify клипует только по краям
+    // слайда — вылезание за карточку было невидимо для обоих слоёв проверки.
+    const cardShapes = els.filter((e) => e.type === "shape" && e.bleed !== true);
+    for (const [ti, t] of els.map((e, en) => [en, e]).filter(([, e]) => e.type === "text")) {
+      if (t.bleed === true) continue;
+      const c = _containerOf(t, cardShapes);
+      if (!c) continue;
+      const gx = _effBox(t);
+      if (gx[0] === null || gx[2] <= gx[0]) continue;
+      const [sx, sy, sw, shh] = c.el.bounds;
+      const outR = gx[2] - (sx + sw);
+      const outB = gx[3] - (sy + shh);
+      const outL = sx - gx[0];
+      const outT = sy - gx[1];
+      const edges = [];
+      if (outR > SPILL_TOL_PX) edges.push(`право на ${pyRound(outR)}px`);
+      if (outB > SPILL_TOL_PX) edges.push(`низ на ${pyRound(outB)}px`);
+      if (outL > SPILL_TOL_PX) edges.push(`лево на ${pyRound(outL)}px`);
+      if (outT > SPILL_TOL_PX) edges.push(`верх на ${pyRound(outT)}px`);
+      if (!edges.length) continue;
+      const tid = t.id || `#${ti + 1}`;
+      const sid = c.el.id || `#${c.idx + 1}`;
+      const opts = [];
+      if (outB > SPILL_TOL_PX && sy + shh + outB + 2 <= 720) opts.push(`увеличьте h плашки до ≥${pyRound(shh + outB + 2)}px`);
+      if (outR > SPILL_TOL_PX && sx + sw + outR + 2 <= 1280) opts.push(`увеличьте w плашки до ≥${pyRound(sw + outR + 2)}px`);
+      opts.push("уменьшите sz или сократите текст");
+      hard.push({ page: item.file, el: tid,
+                  action: `впишите текст внутрь плашки ${sid} (${edges.join(", ")})`,
+                  msg: `[HARD] текст «${_label(t)}» (${tid}) вылезает за свою плашку (${sid}): ${edges.join(", ")} — ${opts.join(" ИЛИ ")}` });
+    }
   }
   return [hard, warn];
 }
@@ -244,4 +304,4 @@ function overlapWarnings(pages) {
   return overlapCheck(pages)[1];
 }
 
-module.exports = { MIN_AREA, MIN_FRAC, IMG_MIN_FRAC, CANVAS_BG, overlapCheck, overlapWarnings, _effBox, _spillOver, _shapeFillRgb, _pageBgRgb };
+module.exports = { MIN_AREA, MIN_FRAC, IMG_MIN_FRAC, CANVAS_BG, CONTAIN_TOL_PX, SPILL_TOL_PX, overlapCheck, overlapWarnings, _effBox, _spillOver, _shapeFillRgb, _pageBgRgb, _containerOf };

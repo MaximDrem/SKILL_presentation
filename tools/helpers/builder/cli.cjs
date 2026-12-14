@@ -10,8 +10,8 @@ const { pyJsonDumps, pyJsonString } = require("../numfmt.cjs");
 const { parse: jsonLoads } = require("../jsonpy.cjs");
 const { El } = require("../xml.cjs");
 const { overlapCheck } = require("./overlap.cjs");
-const { qaWarnings, tableFillMismatches } = require("./qa.cjs");
-const { textfitCheck } = require("./textfit.cjs");
+const { qaWarnings, readability, cardFit, tableFillMismatches } = require("./qa.cjs");
+const { textfitCheck, setPtPerPx } = require("./textfit.cjs");
 const { resolveProtos } = require("./proto.cjs");
 const { validate } = require("./validate.cjs");
 const { renderAndThumbs } = require("../render.cjs");
@@ -42,6 +42,99 @@ function naturalCmp(a, b) {
     return String(x) < String(y) ? -1 : 1;
   }
   return 0;
+}
+
+// Спека §7: в CLONE image — только побитовые копии медиатеки атласа
+// референса; самодельная растеризация/генерация фонов даёт артефакты
+// (полосы, пятна), невидимые для verify. Хеш, а не имя: копии переименуют.
+function cloneMediaCheck(a, pages, atlasDir) {
+  const hard = [];
+  if (a.mode !== "clone") return [hard];
+  const allowed = new Set();
+  const addTree = (d) => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) addTree(p);
+      else if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(e.name)) {
+        try { allowed.add(crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex")); } catch { /* unreadable — пропускаем */ }
+      }
+    }
+  };
+  addTree(path.join(atlasDir, "media"));
+  // §8: bundled picto-декор допустим в CLONE, если у референса плоские иконки
+  addTree(path.join(skillRoot(), "templates", "default-ref", "decor"));
+  if (!allowed.size) return [hard];
+  for (const item of pages) {
+    const spec = item.spec;
+    const srcs = [];
+    for (const el of _list(spec.elements)) {
+      if (_obj(el) && el.type === "image" && typeof el.src === "string") srcs.push([el, el.src]);
+    }
+    const bg = spec.background;
+    if (_obj(bg) && bg.type === "image" && typeof bg.src === "string") srcs.push([{ id: "background" }, bg.src]);
+    for (const [el, src] of srcs) {
+      const eid = el.id || `bounds=[${(el.bounds || []).map(String).join(", ")}]`;
+      let h = null;
+      try { h = crypto.createHash("sha256").update(fs.readFileSync(path.join(a.projectDir, src))).digest("hex"); } catch { continue; }
+      if (!allowed.has(h)) {
+        hard.push({ page: item.file, el: eid, action: "замените файлом из атласа референса или уберите элемент",
+                    msg: `[HARD] картинка «${path.basename(src)}» — не побитовая копия из медиатеки атласа: в CLONE генерация/растеризация картинок запрещена (спека §7); скопируйте исходник референса` });
+      }
+    }
+  }
+  return [hard];
+}
+
+// Донорские лэйауты/мастеры тянут декор, целиком размещённый за холстом:
+// на слайде он не виден, а в PowerPoint висит вокруг слайда мусором.
+// Удаляем только элементы с нулевым пересечением с канвой (AABB с учётом rot),
+// плейсхолдеры не трогаем.
+function stripOffcanvasDecor(pkg) {
+  const pres = pkg.parts.get("/ppt/presentation.xml");
+  const sldSz = findLocal(pres.xmlEl, "sldSz");
+  const W = parseInt(sldSz.attrs.get("cx"), 10);
+  const H = parseInt(sldSz.attrs.get("cy"), 10);
+  let removed = 0;
+  for (const part of pkg.parts.values()) {
+    if (!part.xmlEl || !/\/ppt\/(slideLayouts|slideMasters)\//.test(part.partname)) continue;
+    const tree = findLocal(part.xmlEl, "spTree");
+    if (!tree || !Array.isArray(tree.children)) continue;
+    const keep = [];
+    for (const node of tree.children) {
+      let drop = false;
+      if (node instanceof El && ["sp", "pic", "cxnSp", "grpSp"].includes(node.local) && !findLocal(node, "ph")) {
+        const xfrm = findLocal(node, "xfrm");
+        const off = xfrm ? findLocal(xfrm, "off") : null;
+        const ext = xfrm ? findLocal(xfrm, "ext") : null;
+        if (off && ext) {
+          const x = parseInt(off.attrs.get("x"), 10), y = parseInt(off.attrs.get("y"), 10);
+          const cx = parseInt(ext.attrs.get("cx"), 10), cy = parseInt(ext.attrs.get("cy"), 10);
+          if (cx > 0 && cy > 0) {
+            const cX = x + cx / 2, cY = y + cy / 2;
+            const centerOutside = cX < 0 || cY < 0 || cX > W || cY > H;
+            const rot = (parseInt(xfrm.attrs.get("rot") || "0", 10) / 60000) * Math.PI / 180;
+            let x0 = x, y0 = y, x1 = x + cx, y1 = y + cy;
+            if (rot) {
+              const hw = cx / 2, hh = cy / 2;
+              const ex = Math.abs(Math.cos(rot)) * hw + Math.abs(Math.sin(rot)) * hh;
+              const ey = Math.abs(Math.sin(rot)) * hw + Math.abs(Math.cos(rot)) * hh;
+              x0 = cX - ex; y0 = cY - ey; x1 = cX + ex; y1 = cY + ey;
+            }
+            const ix = Math.max(0, Math.min(x1, W) - Math.max(x0, 0));
+            const iy = Math.max(0, Math.min(y1, H) - Math.max(y0, 0));
+            // мусорный признак: центр за холстом и большая часть площади вне
+            drop = centerOutside && ix * iy < 0.5 * cx * cy;
+          }
+        }
+      }
+      if (drop) removed += 1;
+      else keep.push(node);
+    }
+    if (keep.length !== tree.children.length) tree.children = keep;
+  }
+  return removed;
 }
 
 function _collect(args, needOut, cmd) {
@@ -163,6 +256,17 @@ function _collect(args, needOut, cmd) {
     bFail(2, { error: `атлас протух относительно шаблона (_source.json: bytes ${source.bytes}, sha256 ${source.sha256 || "missing"}; файл: bytes ${templateBytes.length}, sha256 ${sha256})`,
                suggestion: deckCmd("unpack", String(templatePath), "--out", String(atlasDir)) });
   }
+  // Шкала px→pt из реального sldSz шаблона — ДО запуска text-fit/overlap
+  // проверок ниже. CLONE-донор может быть нестандартного размера (частый
+  // корпоративный кейс — 10": слайд 720pt), и оценка по дефолтной константе
+  // 0.75 одобряет раскладки, которые рендер переносит на лишние строки.
+  try {
+    const { unzipSync } = require("../../../vendor/fflate/lib/node.cjs");
+    const presPart = unzipSync(new Uint8Array(templateBytes), { filter: (f) => f.name === "ppt/presentation.xml" });
+    const xml = Buffer.from(presPart["ppt/presentation.xml"]).toString("utf8");
+    const cx = parseInt((/<p:sldSz[^>]*\bcx="(\d+)"/.exec(xml) || [])[1], 10);
+    if (Number.isFinite(cx) && cx > 0) setPtPerPx((cx / 12700) / 1280);
+  } catch { /* нет presentation.xml или битый zip — остаётся дефолт 0.75pt/px */ }
   let template = null;
   const templateFile = path.join(atlasDir, "template.json");
   if (fs.existsSync(templateFile)) {
@@ -272,11 +376,15 @@ function _collect(args, needOut, cmd) {
   }
   const [qaHard, qaWarn] = qaWarnings(pages, underlays, a.projectDir);
   const [ovHard, ovWarn] = overlapCheck(pages, underlays);
-  failures = failures.concat(qaHard).concat(ovHard);
+  const [rdHard, rdWarn] = readability(pages);
+  const cfHard = cardFit(pages);
+  const [genHard] = cloneMediaCheck(a, pages, atlasDir);
+  failures = failures.concat(qaHard).concat(ovHard).concat(rdHard).concat(cfHard).concat(genHard);
   const warnings = [
     ...fitWarn.map((w) => `WARN text-fit: ${w}`),
     ...qaWarn.map((w) => `WARN qa: ${w}`),
     ...ovWarn.map((w) => `WARN overlap: ${w}`),
+    ...rdWarn.map((w) => `WARN readability: ${w}`),
   ];
   if (noTheme) {
     const noBg = pages.filter((p) => !((p.spec.background) || null)).map((p) => p.file);
@@ -487,6 +595,9 @@ async function run(args) {
     protoParts = [];
   } else {
     pkg = Package.load(fs.readFileSync(templatePath));
+    // донорские лэйауты несут декор за холстом — в PowerPoint он виден
+    // как мусор вокруг слайда; вычищаем полностью невидимые элементы
+    stripOffcanvasDecor(pkg);
     // порядок слайдов — как в presentation.xml
     const pres = pkg.parts.get("/ppt/presentation.xml");
     const sldIdLst = findLocal(pres.xmlEl, "sldIdLst");
@@ -720,11 +831,40 @@ async function run(args) {
     console.log(`OK: build (${a.mode}) — ${pages.length} страниц → ${a.outPath} (рендер пропущен: DECK_SKIP_RENDER)`);
     return 0;
   }
-  const [shots, thumbs, nBad] = renderAndThumbs(a.outPath, a.deckDir, a.app, pages.length);
-  if (nBad) {
-    const mapping = protos.map((m, i) => `${i + 1}=${m.file}`).join("; ");
-    console.log(`verify: номера слайдов выше → файлы страниц: ${mapping}`);
+  const [shots, thumbs, nBad, badLines] = renderAndThumbs(a.outPath, a.deckDir, a.app, pages.length);
+  if (badLines.length) {
+    // Рендер-verify — второй слой гейта поверх статических проверок: наложение/
+    // обрезка/контраст в СОБРАННОЙ деке раньше лишь печатались строками над
+    // «OK: build» и уезжали в доставку, если агент не делал пост-сборочные
+    // правки. Теперь это failures[] с exit ≠ 0 — тот же контракт, что у check.
+    const pageOf = new Map(protos.map((m, i) => [String(i + 1), m.file]));
+    const failures = [];
+    for (const ln of badLines) {
+      const m = /^slide (\d+): /.exec(ln);
+      const page = m ? (pageOf.get(m[1]) || m[1]) : "—";
+      let action = "исправьте названный элемент и перепишите страницу целиком";
+      if (ln.includes("TEXT OVERLAP")) action = "не раздувайте бокс: sz −2pt у названного элемента, либо сдвиньте верхний бокс выше на величину наложения";
+      else if (ln.includes("TEXT CLIPPED")) action = "h ×1.2 у названного элемента (округлить вверх); если упирается в край холста — sz −2pt";
+      else if (ln.includes("LOW CONTRAST")) action = "цвет текста → антоним фона: #FFFFFF на тёмном фоне, #1A1A1A на светлом";
+      failures.push({ page, msg: `[HARD] ${ln}`, action });
+    }
+    const seen = new Set();
+    const plan = [];
+    for (const f of failures) {
+      const row = `${f.page}: ${f.action}`;
+      if (seen.has(row)) continue;
+      seen.add(row);
+      plan.push(row);
+    }
+    console.log(`HARD ×${failures.length} — рендер-verify нашёл дефекты текста (переписать целиком ТОЛЬКО названные страницы):`);
+    for (const row of plan) console.log(`HARD ${row}`);
+    bFail(2, {
+      error: `build: рендер-verify нашёл ${failures.length} дефект(ов) текста в собранной деке (${a.outPath})`,
+      plan, failures,
+      suggestion: "исправьте названные pages/*.json (whole-file write) и повторите build; максимум 2 раунда правок по этим строкам, затем сообщите блокер пользователю одной строкой",
+    });
   }
+  void shots; void thumbs; void nBad;
   console.log(`OK: build (${a.mode}) — ${pages.length} страниц → ${a.outPath}`);
   console.log(`шаблон: ${templatePath} · атлас: ${atlasDir} (свежий)`);
   for (const m of protos) console.log(`прото: ${m.file} → ${m.proto} (${m.how})`);

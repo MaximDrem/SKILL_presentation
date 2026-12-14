@@ -57,17 +57,18 @@ function runVerify(pptxPath, shotsDir, { app = null, binary = null, quiet = fals
                suggestion: "проверьте зависший процесс приложения; полный лог: " + log });
   }
   let nBad = 0;
+  let badLines = [];
   if (quiet && stdout) {
     const lines = stdout.split("\n").filter((ln) => ln.trim());
     if (quiet === "unpack") {
       console.log(`verify: ${lines.length} строк от рендера референса — игнорируем (чужой дизайн); полный лог: ${log}`);
     } else {
       const ACTIONABLE = ["TEXT CLIPPED", "TEXT OVERLAP", "LOW CONTRAST"];
-      const bad = lines.filter((ln) => ACTIONABLE.some((k) => ln.includes(k)));
-      nBad = bad.length;
-      const rest = lines.length - bad.length;
-      for (const ln of bad) console.log(ln);
-      if (!bad.length) console.log("verify: дефектов текста не найдено (TEXT CLIPPED / TEXT OVERLAP / LOW CONTRAST отсутствуют)");
+      badLines = lines.filter((ln) => ACTIONABLE.some((k) => ln.includes(k)));
+      nBad = badLines.length;
+      const rest = lines.length - badLines.length;
+      for (const ln of badLines) console.log(ln);
+      if (!badLines.length) console.log("verify: дефектов текста не найдено (TEXT CLIPPED / TEXT OVERLAP / LOW CONTRAST отсутствуют)");
       if (rest) console.log(`verify: ещё ${rest} строк — bleed/прочее, не требует действий`);
     }
   }
@@ -78,7 +79,7 @@ function runVerify(pptxPath, shotsDir, { app = null, binary = null, quiet = fals
   }
   const rep = path.join(String(shotsDir), "report.json");
   if (fs.existsSync(rep)) fs.unlinkSync(rep);
-  return nBad;
+  return [nBad, badLines];
 }
 
 function natKey(p) {
@@ -105,7 +106,7 @@ function renderAndThumbs(outPath, deckDir, app, pageCount) {
   const shotsDir = path.join(deckDir, "shots");
   fs.mkdirSync(shotsDir, { recursive: true });
   for (const old of fs.readdirSync(shotsDir)) fs.unlinkSync(path.join(shotsDir, old));
-  const nBad = runVerify(outPath, shotsDir, { app, quiet: "build" });
+  const [nBad, badLines] = runVerify(outPath, shotsDir, { app, quiet: "build" });
   const shots = fs.readdirSync(shotsDir).filter((f) => f.endsWith(".png"))
     .map((f) => path.join(shotsDir, f))
     .sort((a, b) => natKeyCmp(natKey(a), natKey(b)));
@@ -116,7 +117,7 @@ function renderAndThumbs(outPath, deckDir, app, pageCount) {
   const nCropped = cropViewportStrips(shots);
   if (nCropped) console.log(`shots: кроп полос вьюпорта у ${nCropped} шотов`);
   const files = thumbsFromShots(shots, deckDir, { prefix: "preview" });
-  return [shots, files, nBad];
+  return [shots, files, nBad, badLines];
 }
 
 function natKeyCmp(a, b) {

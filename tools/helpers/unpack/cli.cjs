@@ -589,6 +589,10 @@ function run(args) {
   md.push("");
   md.push(`- Fonts: ${hist(counters.fonts) || "—"}`);
   md.push(`- Font sizes: ${hist(counters.sizes) || "—"}`);
+  md.push("- NOTE: fonts/sizes/colors above are the donor's raw measurements,");
+  md.push("  NOT a design target — donors are often dense 8–10pt table dumps;");
+  md.push("  the legibility floor from SKILL.md (nothing below 11pt, no text");
+  md.push("  walls, one key figure per page) always overrides these numbers.");
   md.push(`- Text colors: ${hist(counters.colors) || "—"}`);
   md.push(`- Shape fills: ${hist(counters.fills) || "—"}`);
   if (Object.keys(counters.gradients).length) {

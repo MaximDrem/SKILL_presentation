@@ -2,16 +2,17 @@
 // Работает по дереву El (xml.cjs), правила по (тип элемента DSL, local/ns контекст).
 'use strict';
 const { El } = require("../xml.cjs");
-const { NS_A, NS_P, NS_R, mk, sub, findL, removeL, parseFrag } = require("./xmlbuild.cjs");
+const {
+  NS_A, NS_P, mk, sub, findL, removeL, parseFrag,
+  splitHex, solidFillXml, gradFillXml,
+  setLine, setLineNoFill, setShadow, setRotation, setFlip,
+} = require("./xmlbuild.cjs");
 const { asNum } = require("../jsonpy.cjs");
 const { pyRound } = require("../numfmt.cjs");
-const { splitHex, solidFillXml, gradFillXml } = require("./xmlbuild.cjs");
-const { SHADOW_TOKENS } = require("../consts.cjs");
 
 
 // rotation/flip из source model (PptxGenJS надёжно пишет их только для images)
 function applyRotFlip(shapeEl, el) {
-  const { setRotation, setFlip } = require("./xmlbuild.cjs");
   const spPr = findL(shapeEl, "spPr");
   const xf = spPr ? findL(spPr, "xfrm") : null;
   if (xf) {
@@ -40,9 +41,12 @@ function normalizeTextShape(sp, el) {
   const nvSpPr = findL(sp, "nvSpPr");
   const cNvSpPr = findL(nvSpPr, "cNvSpPr");
   if (cNvSpPr) cNvSpPr.attrs.set("txBox", "1");
-  const spPr = findL(sp, "spPr");
-  const ln = findL(spPr, "ln");
-  if (ln && isEmptyEl(ln)) removeL(spPr, "ln");
+  // Явный noFill-контур вместо молчаливого отсутствия <a:ln>: PowerPoint для
+  // txBox берёт theme-дефолт текстбоксов (без обводки), а движок превью
+  // (pptx-wasm) применяет spDef — в темах, унаследованных у чужих референсов,
+  // это рисует синюю рамку вокруг каждого текстбокса. Явный noFill делает
+  // PowerPoint и превью одинаковыми.
+  setLineNoFill(sp);
   const txBody = findL(sp, "txBody");
   const bodyPr = findL(txBody, "bodyPr");
   stripAttrs(bodyPr, ["rtlCol"]);
@@ -173,17 +177,14 @@ function normalizeShape(sp, el) {
   const lnOld = findL(spPr, "ln");
   if (lnOld) removeL(spPr, "ln");
   if (el.line && typeof el.line === "object" && (el.line.w || el.line.color)) {
-    const { setLine } = require("./xmlbuild.cjs");
     setLine(sp, el.line);
   } else {
-    const { setLineNoFill } = require("./xmlbuild.cjs");
     setLineNoFill(sp);
   }
   // shadow (токен soft/lift из source)
   const effOld = findL(spPr, "effectLst");
   if (effOld) removeL(spPr, "effectLst");
   if (el.shadow && el.shadow !== "none") {
-    const { setShadow } = require("./xmlbuild.cjs");
     setShadow(sp, el.shadow);
   }
   if (!findL(spPr, "effectLst")) sub(spPr, NS_A, "effectLst");
@@ -267,7 +268,6 @@ function normalizePic(pic, el) {
   const effOld = findL(spPr, "effectLst");
   if (effOld) removeL(spPr, "effectLst");
   if (el.shadow && el.shadow !== "none") {
-    const { setShadow } = require("./xmlbuild.cjs");
     setShadow(pic, el.shadow);
   }
   // legacy: пустой effectLst всегда (shadow.inherit=False)

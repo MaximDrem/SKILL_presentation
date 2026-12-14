@@ -1,13 +1,13 @@
 // typical.cjs — компактные JSON-примеры слайдов (порт helpers/typical.py v3.2.1).
 'use strict';
 const path = require("path");
-const { PT_PER_PX, WRAP_SLACK, textW, _list } = require("./builder/textfit.cjs");
+const { ptPerPx, WRAP_SLACK, textW, _list } = require("./builder/textfit.cjs");
 const { pyJsonString } = require("./numfmt.cjs");
 
 const _obj = (x) => (x !== null && typeof x === "object" && !Array.isArray(x));
 
 function _fitsWidth(text, sz, bold, wPx, font = null) {
-  return textW(text, sz, bold, font) <= wPx * PT_PER_PX * WRAP_SLACK;
+  return textW(text, sz, bold, font) <= wPx * ptPerPx() * WRAP_SLACK;
 }
 
 function _placeholder(bounds, sz, bold, font = null) {

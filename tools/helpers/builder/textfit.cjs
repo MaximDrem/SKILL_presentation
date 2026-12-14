@@ -3,7 +3,7 @@
 const { pyFixed, pySum } = require("../numfmt.cjs");
 const { WIDTHS } = require("./charwidths.cjs");
 
-const PT_PER_PX = 0.75;
+const PT_PER_PX = 0.75; // дефолт: bundled-шаблоны 1280px ≡ 960pt
 const LINE_FACTOR = 1.25;
 const WRAP_SLACK = 0.96;
 const WARN_TOL = 1.05;
@@ -11,6 +11,20 @@ const HARD_TOL = 1.08;
 const HARD_1LINE = 1.4;
 const BOLD_K = 1.08;
 const PX_PER_PT = 1 / PT_PER_PX;
+
+// Шкала px→pt актуального шаблона. CLONE-доноры бывают нестандартного размера
+// (частый корпоративный кейс — 10": 720pt), где бокс в пунктах на четверть
+// уже дефолтной калибровки. Оценка по константе 0.75 одобряет раскладки,
+// которые реальный рендер переносит на лишние строки — отсюда каскады
+// наложений в собранной деке. cli.cjs задаёт шкалу из sldSz шаблона до
+// запуска любых проверок; все px↔pt пересчёты идут через эти геттеры.
+let _PT_PER_PX = PT_PER_PX;
+function setPtPerPx(v) {
+  _PT_PER_PX = (typeof v === "number" && Number.isFinite(v) && v > 0) ? v : PT_PER_PX;
+}
+function ptPerPx() {
+  return _PT_PER_PX;
+}
 
 const W_CYR_HI = 0.74;
 const W_CYR_LO = 0.62;
@@ -22,6 +36,12 @@ const W_PUNCT = 0.54;
 const W_SPACE = 0.30;
 
 const FONT_K = { "century gothic": 1.13, "bookman": 1.10, "verdana": 1.10, "arial black": 1.10, "trebuchet": 1.06 };
+
+// Шрифт вне таблицы WIDTHS оценивается по generic-константам на символ; реальные
+// начертания (Helvetica, Verdana и т.п.) систематически шире оценки. Без запаса
+// вместимость проходит впритык, а рендер уже обрезает/вылезает — умножаем
+// оценку ширины, чтобы проверка сходилась fail-closed.
+const UNKNOWN_FONT_K = 1.10;
 
 // longest-first: «sb sans display» не должен съедать «sb sans display semibold»
 const _FAMILIES = [...new Set(Object.keys(WIDTHS).map((k) => k.slice(0, -2)))].sort((a, b) => b.length - a.length);
@@ -79,6 +99,9 @@ function _charW(ch, font, bold) {
   if (key === null) {
     w *= _fontK(font);
     if (bold) w *= BOLD_K;
+    // Только когда имя шрифта известно и метрик нет (вызов без font — чертёж
+    // не знает семейство) — иначе консервативность задвоит известные кейсы.
+    if (font) w *= UNKNOWN_FONT_K;
   } else if (bold && !key[1]) w *= BOLD_K;
   return w;
 }
@@ -124,8 +147,8 @@ function _wrap(text, sz, bold, availPt, font = null) {
 
 function estimateNeed(el) {
   const wPx = el.bounds[2], hPx = el.bounds[3];
-  const availPt = wPx * PT_PER_PX * WRAP_SLACK;
-  const boxH = hPx * PT_PER_PX;
+  const availPt = wPx * ptPerPx() * WRAP_SLACK;
+  const boxH = hPx * ptPerPx();
   let need = 0.0, widest = 0.0, totalLines = 0;
   for (const p of _list(el.paragraphs)) {
     if (typeof p !== "object" || p === null || Array.isArray(p)) continue;
@@ -147,7 +170,7 @@ function estimateNeed(el) {
 }
 
 function minHeightPx(need, tol) {
-  return -Math.floor(-((need / tol) * PX_PER_PT));
+  return -Math.floor(-((need / tol) / ptPerPx()));
 }
 
 function _scaled(el, k) {
@@ -256,13 +279,30 @@ function textfitCheck(pages) {
   const hard = [], warn = [];
   for (const item of pages) {
     const els = _list(item.spec.elements).filter((e) => typeof e === "object" && e !== null && !Array.isArray(e));
+    // Шрифты без таблицы метрик: оценка ширины консервативна (×UNKNOWN_FONT_K),
+    // подскажите это модели — иначе HARD «не влезает» на впритык-раскладках
+    // выглядит ложным. Сходить можно на sb sans display / sb sans text.
+    const anonFonts = new Set();
+    for (const el of els) {
+      for (const p of _list(el.paragraphs)) {
+        if (typeof p !== "object" || p === null || Array.isArray(p)) continue;
+        for (const r of _list(p.runs)) {
+          if (typeof r === "object" && r !== null && !Array.isArray(r) && r.font && _familyKey(r.font, false) === null) {
+            anonFonts.add(String(r.font));
+          }
+        }
+      }
+    }
+    if (anonFonts.size) {
+      warn.push(`${item.file}: шрифты без таблицы метрик (${[...anonFonts].sort((a, b) => a.localeCompare(b)).join(", ")}) — ширины оценены консервативно ×${UNKNOWN_FONT_K}, впритык-боксы могут уйти в HARD; default: sb sans display / sb sans text, либо правьте по фактическим замечаниям (править не обязательно, если HARD нет)`);
+    }
     const textBoxes = els.filter((e) => e.type === "text" && Array.isArray(e.bounds) && e.bounds.length === 4).map((e) => e.bounds);
     for (const el of els) {
       if (el.type !== "text" || !el.bounds) continue;
       if (el.autofit === "norm") continue;
       const wPx = el.bounds[2];
       const hPx = el.bounds[3];
-      const availPt = wPx * PT_PER_PX * WRAP_SLACK;
+      const availPt = wPx * ptPerPx() * WRAP_SLACK;
       const [need, boxH, widest, totalLines] = estimateNeed(el);
       if (need <= 0) continue;
       const label = labelOf(el);
@@ -282,7 +322,7 @@ function textfitCheck(pages) {
 
       if (widest > availPt * HARD_TOL) {
         const [tok, , baseSz] = _widestToken(el);
-        const needW = -Math.floor(-(widest / WRAP_SLACK / PT_PER_PX));
+        const needW = -Math.floor(-(widest / WRAP_SLACK / ptPerPx()));
         const maxSz = Math.trunc(baseSz * availPt / widest);
         const szOk = 8 <= maxSz && maxSz < baseSz;
         const wOk = (el.bounds[0] + needW <= 1280 && !_hitsSibling(el.bounds[0], el.bounds[1], needW, el.bounds[3]));
@@ -295,10 +335,10 @@ function textfitCheck(pages) {
         const opts = [...(wOk ? [`увеличьте w до ≥${needW}px`] : []),
                       ...(szOk ? [`уменьшите sz до ≤${maxSz}pt`] : []), shorten];
         hard.push({ page: item.file, el: eid, action,
-                    detail: `~${pyFixed(widest / PT_PER_PX, 0)}px при w=${wPx}px`,
+                    detail: `~${pyFixed(widest / ptPerPx(), 0)}px при w=${wPx}px`,
                     msg: `[HARD] «${label}»: токен «${tok}» не влезает в бокс по ширине (перенос посреди слова); ${opts.join(" или ")}` });
       } else if (widest > availPt * WARN_TOL) {
-        warn.push(`${item.file} ${eid}: «${label}» — токен впритык к ширине бокса (~${pyFixed(widest / PT_PER_PX, 0)}px при w=${wPx}px), возможен перенос (править не обязательно)`);
+        warn.push(`${item.file} ${eid}: «${label}» — токен впритык к ширине бокса (~${pyFixed(widest / ptPerPx(), 0)}px при w=${wPx}px), возможен перенос (править не обязательно)`);
       }
       if (need > boxH * hardTol + 1) {
         const needH = minHeightPx(need, hardTol);
@@ -313,7 +353,7 @@ function textfitCheck(pages) {
           : "сократите текст — фраза обязана остаться грамматичной";
         let wOpt = null, w1 = 0;
         if (totalLines > 1) {
-          w1 = -Math.floor(-(_fullLineW(el) / WRAP_SLACK / PT_PER_PX));
+          w1 = -Math.floor(-(_fullLineW(el) / WRAP_SLACK / ptPerPx()));
           if (w1 > wPx && el.bounds[0] + w1 <= 1280 && !_hitsSibling(el.bounds[0], el.bounds[1], w1, el.bounds[3])) {
             wOpt = `увеличьте w до ≥${w1}px (перенос на ~${totalLines} строки уйдёт)`;
           }
@@ -323,11 +363,11 @@ function textfitCheck(pages) {
                       ...(wOpt ? [wOpt] : []),
                       ...(szOk ? [`уменьшите sz до ≤${szAlt}pt`] : []), shorten];
         hard.push({ page: item.file, el: eid, action,
-                    detail: `~${pyFixed(need / PT_PER_PX, 0)}px при h=${hPx}px, оценка строк: ${totalLines}`,
+                    detail: `~${pyFixed(need / ptPerPx(), 0)}px при h=${hPx}px, оценка строк: ${totalLines}`,
                     msg: `[HARD] текст «${label}» не влезает в бокс по высоте${extra}${totalLines > 1 ? ` (переносится на ~${totalLines} строки)` : ""} — ${opts.join(" ИЛИ ")}` });
       } else if (need > boxH * WARN_TOL + 1) {
         const needH = minHeightPx(need, WARN_TOL);
-        warn.push(`${item.file} ${eid}: текст «${label}» ~${pyFixed(need / PT_PER_PX, 0)}px впритык к h=${hPx}px — default: поднять h до ≥${needH}px (нужно исправить — иначе рендер обрежет)`);
+        warn.push(`${item.file} ${eid}: текст «${label}» ~${pyFixed(need / ptPerPx(), 0)}px впритык к h=${hPx}px — default: поднять h до ≥${needH}px (нужно исправить — иначе рендер обрежет)`);
       }
     }
   }
@@ -335,7 +375,8 @@ function textfitCheck(pages) {
 }
 
 module.exports = {
-  PT_PER_PX, LINE_FACTOR, WRAP_SLACK, WARN_TOL, HARD_TOL, HARD_1LINE, BOLD_K, PX_PER_PT,
+  PT_PER_PX, LINE_FACTOR, WRAP_SLACK, WARN_TOL, HARD_TOL, HARD_1LINE, BOLD_K, PX_PER_PT, UNKNOWN_FONT_K,
+  setPtPerPx, ptPerPx,
   textW, estimateNeed, minHeightPx, maxFontPt, labelOf, textfitCheck, _list,
   _charW, _fontK, _familyKey, _tokens, _wrap, _widestToken, _fullLineW, _scaled,
 };

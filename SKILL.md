@@ -70,12 +70,22 @@ entries in one edit round, then rebuild. `failures[]` entries are prefixed
 given instead of guessing. Never retry a call with identical arguments: the
 runtime blocks repeated calls and ends the turn.
 Build FAILS when text clearly overflows its box (calibrated estimate,
-thresholds in spec.md §5) — fix the flagged boxes to the stated h/w/sz and
-rebuild; do not fight it with `autofit: "spAutoFit"` (forbidden — it grows
-the box over neighbours). Overlaps (text over text, text over image) are
+thresholds in spec.md §5) — fix the flagged boxes to the stated h/w/sz
+and do not fight it with `autofit: "spAutoFit"` (forbidden — it grows the
+box over neighbours). It fails again after rendering when the real
+engine sees clipped, overlapping or illegible text (the verify gate).
+The same checks enforce the legibility floor (spec.md §5): no run below
+11pt, no wall-of-text boxes, ≤1000 characters per page, text not riding
+the cut corners of its backing card — dense source
+material belongs in `plan.md`, not on a slide.
+The estimates automatically adopt the template's slide size — a 10-inch
+CLONE donor has 25% narrower boxes in points than the bundled templates,
+and `check`/`build` numbers already account for that; apply them as
+printed. Overlaps (text over text, text over image) are
 `[HARD]`, never WARN. Advisory WARNs are of two kinds, the marker says which:
-- «(нужно исправить)» — `WARN text-fit` «впритык по высоте» и `WARN qa`
-  (aspect/upscale картинок): будущие render-дефекты — примените
+- «(нужно исправить)» — `WARN text-fit` «впритык по высоте», `WARN qa`
+  (aspect/upscale картинок) и `WARN readability` (мелкие кегли,
+  плотные боксы): будущие дефекты читаемости — примените
   напечатанное число в том же раунде правок.
 - «(править не обязательно)» — всё остальное (qa contrast/alpha/gradient,
   width-tight, overlap image×image): косметика, не трогайте, если не
@@ -170,13 +180,38 @@ at sibling boxes) — apply them as printed.
   with `--theme` (nothing else: no texts, no icons, no card shapes);
   CREATE without `--theme` inherits nothing.
 
-## After build: the verify lines
+## Design floor (enforced by check/build)
 
-The build's render step prints verify lines about YOUR deck. Read them
-and act mechanically:
+check and build reject pages that would be unreadable when projected,
+no matter how geometrically valid they are — numbers in spec.md §5:
+
+- Type scale: titles 22–48pt, body/labels ≥14pt, secondary text ≥13pt;
+  nothing below 11pt ever. A donor full of 8–10pt tables is statistics
+  to read, not a style to copy — inherit its palette and grid, never its
+  density.
+- One text box = one thought: ≤6 paragraphs and ≤240 characters; a page
+  = ≤650 characters (table text counts ×0.6). Over budget → cut text or
+  split the slide; never shrink the font.
+- Text lives ON its backing card. A `roundRect` radius of 25000 on a tall
+  card renders nearly oval and cuts the corners: a headline pinned to
+  the corner falls off the card onto the page background. Keep text well
+  inside with printed margins or lower the radius — `check` gives exact
+  x/y/w/h (and an `adjustments→N` alternative) when glyphs leave the card.
+- One card language per deck (e.g. translucent `#FFFFFF26` cards with a
+  hairline border on the template's background). The page's key figure
+  goes big (48–64pt); supporting phrases stay one line.
+
+## After build: the verify gate
+
+The build's render step re-checks YOUR deck with the real engine. While
+any `TEXT CLIPPED`, `TEXT OVERLAP` or `LOW CONTRAST` line remains, the
+build FAILS: non-zero exit and the same `{failures[], plan[]}` envelope
+as `check`, every verify line mapped to its page file (the .pptx itself
+is written, but delivering it with these defects is forbidden). Act
+mechanically on the named pages:
 
 - `OUT OF BOUNDS` on an element with `bleed: true` — intentional design,
-  ignore.
+  ignore (does not fail the build).
 - `TEXT CLIPPED` → the named element's `h` ×1.2, rounded up (if that
   leaves the canvas — `sz` −2pt instead).
 - `TEXT OVERLAP` → never grow a box (growing creates the overlap): `sz`
@@ -185,10 +220,10 @@ and act mechanically:
 - `LOW CONTRAST` → text color becomes the background's antonym
   (`#FFFFFF` on dark, `#1A1A1A` on light).
 
-Fix the named page (whole-file `write`) and rebuild; ≤2 rounds. Zero
-actionable lines → done. A defect that still remains goes to the
-delivery exceptions (one line) — no more rebuilds. The build prints the
-slide-number → `slide-NN.json` mapping.
+Fix the named pages (whole-file `write`) and rebuild; ≤2 rounds. Zero
+actionable lines → done. If the same actionable defect survives the
+rounds, report it as a blocker in one line — these three types are NOT
+delivery exceptions.
 
 The verify lines are a text estimate, not a look at the page: they never
 report a heading touching an icon, a badge sitting on a title, or a
