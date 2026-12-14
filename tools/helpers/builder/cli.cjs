@@ -17,7 +17,7 @@ const { validate } = require("./validate.cjs");
 const { renderAndThumbs } = require("../render.cjs");
 const { Package, Part, CT, RT, findLocal, svgMediaParts } = require("./opc.cjs");
 const { px: pxEmu } = require("./elhelpers.cjs");
-const { copyDecor, deleteSlide } = require("./decor.cjs");
+const { copyDecor, deleteSlide, stripSections, sectionMetadataProblems } = require("./decor.cjs");
 const { mk, sub, findL, removeL, solidFillXml, gradFillXml, NS_A, NS_P } = require("./xmlbuild.cjs");
 const { CH255 } = require("./srgb_luma_table.cjs");
 
@@ -351,33 +351,40 @@ function _collect(args, needOut, cmd) {
     }
   }
   const underlays = {};
+  const inheritedByPage = {};
   for (const m of protos) {
-    const arch = ((protoInfo[m.proto] || {}).arch) || "";
+    const meta = protoInfo[m.proto] || {};
+    const arch = meta.arch || "";
+    const bg = meta.background || {};
+    inheritedByPage[m.file] = _list(meta.inheritedElements);
     let rgb = null;
-    if (arch.startsWith("solid #")) {
-      try {
-        const c = arch.slice(7, 13);
-        rgb = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16));
-        if (rgb.some((v) => Number.isNaN(v))) rgb = null;
-      } catch { rgb = null; }
-    }
-    if (rgb === null && arch.includes(".")) {
-      const mp = path.join(atlasDir, "media", arch);
+    const solid = bg.type === "solid" ? bg.color : arch.startsWith("solid #") ? arch.slice(7) : null;
+    if (solid) rgb = _parseHex(solid);
+    if (rgb === null && (bg.media || arch.includes("."))) {
+      const media = bg.media || arch;
+      const mp = path.join(atlasDir, "media", media);
       if (fs.existsSync(mp)) {
         try {
           rgb = require("../raster.cjs").averageRgb(mp);
         } catch { rgb = null; }
       }
     }
+    if (rgb === null && bg.type === "gradient") {
+      const colors = _list((bg.gradient || {}).stops).map((s) => {
+        const value = Array.isArray(s) ? s[1] : s && s.color && (s.color.hex || s.color);
+        return typeof value === "string" ? _parseHex(value) : null;
+      }).filter(Boolean);
+      if (colors.length) rgb = [0, 1, 2].map((i) => Math.round(colors.reduce((sum, c) => sum + c[i], 0) / colors.length));
+    }
     if (rgb === null && a.mode === "create") {
       rgb = noTheme ? [255, 255, 255] : (themeArg !== "light" ? [12, 12, 12] : [255, 255, 255]);
     }
     if (rgb !== null) underlays[m.file] = rgb;
   }
-  const [qaHard, qaWarn] = qaWarnings(pages, underlays, a.projectDir);
-  const [ovHard, ovWarn] = overlapCheck(pages, underlays);
+  const [qaHard, qaWarn] = qaWarnings(pages, underlays, a.projectDir, inheritedByPage);
+  const [ovHard, ovWarn] = overlapCheck(pages, underlays, inheritedByPage);
   const [rdHard, rdWarn] = readability(pages);
-  const cfHard = cardFit(pages);
+  const cfHard = cardFit(pages, inheritedByPage);
   const [genHard] = cloneMediaCheck(a, pages, atlasDir);
   failures = failures.concat(qaHard).concat(ovHard).concat(rdHard).concat(cfHard).concat(genHard);
   const warnings = [
@@ -755,6 +762,12 @@ async function run(args) {
   }
 
   for (const s of protoParts) deleteSlide(pkg, s);
+  stripSections(pkg);
+  const sectionBad = sectionMetadataProblems(pkg);
+  if (sectionBad.length) {
+    bFail(3, { error: `в выходной деке остались некорректные разделы PowerPoint: ${sectionBad.join("; ")}`,
+               suggestion: "это регресс финализации presentation.xml — сообщите в багрепорт" });
+  }
 
   // --- leaked text check ---
   const decorTexts = new Set();

@@ -51,6 +51,44 @@ function boundsPx(xf, t, scale) {
   return [r1(x * scale.kx), r1(y * scale.ky), r1(xf.ext.cx * t.sx * scale.kx), r1(xf.ext.cy * t.sy * scale.ky)];
 }
 
+function placeholderTransforms(partRoot) {
+  const out = {};
+  const walk = (node) => {
+    for (const child of childrenOf(node)) {
+      const tag = tagOf(child);
+      if (!["p:sp", "p:pic", "p:graphicFrame"].includes(tag)) {
+        walk(child);
+        continue;
+      }
+      const ph = findDesc(child, "p:ph");
+      if (ph !== null) {
+        const typ = attrsOf(ph).type || "body";
+        const idx = attrsOf(ph).idx;
+        const spPr = kidOf(child, "p:spPr");
+        const xf = tag === "p:graphicFrame" ? xfrmOf(child, "p:xfrm") : spPr !== null ? xfrmOf(spPr) : null;
+        if (xf && xf.off && xf.ext) {
+          if (idx !== undefined && idx !== null) out[`${typ}#${idx}`] = xf;
+          if (!(typ in out)) out[typ] = xf;
+          else out[typ] = null;
+        }
+      }
+    }
+  };
+  if (partRoot) walk(partRoot);
+  return out;
+}
+
+function inheritedXfrm(xf, phType, phIdx, ctx) {
+  if (xf || !phType) return xf;
+  const exact = phIdx !== null && phIdx !== undefined ? `${phType}#${phIdx}` : null;
+  for (const maps of [ctx.layoutXfrm || {}, ctx.masterXfrm || {}]) {
+    for (const key of [exact, phType]) {
+      if (key && maps[key]) return maps[key];
+    }
+  }
+  return xf;
+}
+
 function kindOfUri(uri) {
   if (uri.includes("diagram")) return "smartart";
   if (uri.includes("video") || uri.includes("media")) return "video";
@@ -231,6 +269,8 @@ function parseElements(spTreeNode, t, scale, rels, partDir, ctx, counters, media
     const nameA = attrsOf(cNvPr);
     const ph = findDesc(child, "p:ph");
     const phType = ph !== null ? (attrsOf(ph).type || "body") : null;
+    const phIdxRaw = ph !== null ? attrsOf(ph).idx : null;
+    const phIdx = phIdxRaw !== undefined && phIdxRaw !== null ? parseInt(phIdxRaw, 10) : null;
     const elHlink = cNvPr !== null ? kidOf(cNvPr, "a:hlinkClick") : null;
     const elHlinkId = elHlink !== null ? attrsOf(elHlink)["r:id"] : undefined;
     const elLink = elHlinkId && rels[elHlinkId] ? rels[elHlinkId].Target : null;
@@ -239,12 +279,13 @@ function parseElements(spTreeNode, t, scale, rels, partDir, ctx, counters, media
     if (nameA.id !== undefined && nameA.id !== null) base.id = nameA.id;
     if (nameA.name !== undefined && nameA.name !== null) base.name = nameA.name;
     if (phType) base.placeholder = phType;
+    if (phIdx !== null) base.placeholderIdx = phIdx;
     if (elLink) base.link = elLink;
 
     if (tag === "pic") {
       recognized += 1;
       const spPr = kidOf(child, "p:spPr");
-      const xf = spPr !== null ? xfrmOf(spPr) : null;
+      const xf = inheritedXfrm(spPr !== null ? xfrmOf(spPr) : null, phType, phIdx, ctx);
       const blipFill = kidOf(child, "p:blipFill");
       const blip = blipFill !== null ? kidOf(blipFill, "a:blip") : null;
       const blipA = attrsOf(blip);
@@ -295,7 +336,7 @@ function parseElements(spTreeNode, t, scale, rels, partDir, ctx, counters, media
     if (tag === "graphicFrame") {
       const gd = findDesc(child, "a:graphicData");
       const uri = gd !== null ? (attrsOf(gd).uri || "") : "";
-      const xf = xfrmOf(child, "p:xfrm");
+      const xf = inheritedXfrm(xfrmOf(child, "p:xfrm"), phType, phIdx, ctx);
       const b = boundsPx(xf, t, scale);
       if (uri.includes("table")) {
         const tbl = gd !== null ? findDesc(gd, "a:tbl") : null;
@@ -343,7 +384,7 @@ function parseElements(spTreeNode, t, scale, rels, partDir, ctx, counters, media
 
     recognized += 1;
     const spPr = kidOf(child, "p:spPr");
-    const xf = spPr !== null ? xfrmOf(spPr) : null;
+    const xf = inheritedXfrm(spPr !== null ? xfrmOf(spPr) : null, phType, phIdx, ctx);
     const prstGeom = spPr !== null ? kidOf(spPr, "a:prstGeom") : null;
     const prst = prstGeom !== null ? attrsOf(prstGeom).prst : undefined;
     let avLst = [];
@@ -374,9 +415,12 @@ function parseElements(spTreeNode, t, scale, rels, partDir, ctx, counters, media
     const line = spPr !== null ? parseLn(spPr, ctx.clrMap, ctx.theme) : null;
     const txBody = kidOf(child, "p:txBody");
     const lstStyle = txBody !== null ? kidOf(txBody, "a:lstStyle") : null;
+    const phExact = phType && phIdx !== null ? `${phType}#${phIdx}` : null;
     const chain = [
       lstStyle !== null ? parseLvlStyles(lstStyle) : null,
+      phExact ? (ctx.layoutPh || {})[phExact] : null,
       phType ? (ctx.layoutPh || {})[phType] : null,
+      phExact ? (ctx.masterPh || {})[phExact] : null,
       phType ? (ctx.masterPh || {})[phType] : null,
       ctx.txStyles ? ctx.txStyles[txStyleClass(phType)] : null,
     ].filter(Boolean);
@@ -429,5 +473,5 @@ function parseBgPart(partRoot, rels, partDir) {
 }
 
 module.exports = {
-  XFORM_ID, xfrmOf, boundsPx, kindOfUri, parseTable, cachePts, parseChartPart, parseElements, parseBgPart,
+  XFORM_ID, xfrmOf, boundsPx, placeholderTransforms, inheritedXfrm, kindOfUri, parseTable, cachePts, parseChartPart, parseElements, parseBgPart,
 };

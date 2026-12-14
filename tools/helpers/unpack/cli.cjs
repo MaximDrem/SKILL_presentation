@@ -7,11 +7,11 @@ const { unzipSync } = require("../../../vendor/fflate/lib/node.cjs");
 
 const { pagesProtoInfo } = require("../builder/proto.cjs");
 const { overlapCheck } = require("../builder/overlap.cjs");
-const { textfitCheck } = require("../builder/textfit.cjs");
+const { textfitCheck, setPtPerPx } = require("../builder/textfit.cjs");
 const { bFail, deckCmd } = require("../errors.cjs");
 const { pyJsonString, jsNumStr, pyJsonDumps, pyStrNum, pyRepr } = require("../numfmt.cjs");
 const { isPyFloat, isPyInt } = require("../jsonpy.cjs");
-const { XFORM_ID, parseBgPart, parseElements } = require("./elements.cjs");
+const { XFORM_ID, parseBgPart, parseElements, placeholderTransforms } = require("./elements.cjs");
 const { imageInfo } = require("./image.cjs");
 const { UNRENDERABLE, attrsOf, childrenOf, findDesc, jsNum, kidOf, kidsOf, parseRels, parseXml, resolveTarget, tagOf } = require("./ooxml.cjs");
 const { parsePhLstStyles, parseTxStyles } = require("./styles.cjs");
@@ -80,6 +80,27 @@ function _jsObjOrder(pairs) {
 }
 
 const _sortedHist = (d) => (d instanceof Map ? [...d.entries()] : Object.entries(d)).sort((a, b) => b[1] - a[1]);
+
+function slideKind(p, nMax) {
+  const els = p.elements;
+  const types = new Set(els.map((el) => el.type));
+  if (types.has("table")) return "table";
+  if (types.has("chart")) return "chart";
+  if (p.slide === 1) return "cover";
+  if (p.slide === nMax) return "closing";
+  if (!els.length) return "divider";
+  if (els.some((el) => el.type === "image" && (el.coverage || 0) >= 0.3)) return "photo";
+  const cards = els.filter((el) => el.type === "shape" && el.shape === "roundRect");
+  if (cards.length >= 3) {
+    const ws = cards.map((el) => Math.round((el.bounds || [0, 0, 0, 0])[2])).sort((a, b) => a - b);
+    if (ws.length && ws[ws.length - 1] - ws[0] <= 60) return "cards";
+  }
+  const large = els.filter((el) => el.type === "text" && (el.paragraphs || []).some((para) => (para.runs || []).some((r) => (r.sz || 0) >= 40)));
+  const largeNumeric = els.filter((el) => el.type === "text" && (el.paragraphs || []).some((para) => (para.runs || []).some((r) => (r.sz || 0) >= 40 && /\d/.test(r.text || ""))));
+  if (largeNumeric.length >= 2 || (largeNumeric.length && els.length > 4)) return "stat";
+  if (els.length <= 3 && large.length) return "divider";
+  return "content";
+}
 
 function run(args) {
   const inFile = args.length ? args[0] : null;
@@ -175,6 +196,7 @@ function run(args) {
   const sldSzA = sldSzNode !== null ? attrsOf(sldSzNode) : { cx: "12192000", cy: "6858000" };
   const sldSz = { cx: parseFloat(sldSzA.cx), cy: parseFloat(sldSzA.cy) };
   const scale = { kx: 1280 / sldSz.cx, ky: 720 / sldSz.cy };
+  setPtPerPx((sldSz.cx / 12700) / 1280);
   const sldIdLst = findDesc(presRoot, "p:sldIdLst");
   const slideOrder = [];
   for (const s of kidsOf(sldIdLst, "p:sldId")) {
@@ -240,6 +262,7 @@ function run(args) {
     const rels = partRelsFn(slidePath);
     const partDir = path.posix.dirname(slidePath);
     const layoutPath = layoutOfSlide(slidePath);
+    const masterPath = layoutPath ? masterOfLayout(layoutPath) : null;
     if (layoutPath) {
       (layoutSlides[layoutPath] = layoutSlides[layoutPath] || []).push(n);
     }
@@ -250,12 +273,9 @@ function run(args) {
       bg = parseBgPart(partNode(layoutPath), partRelsFn(layoutPath), path.posix.dirname(layoutPath));
       if (bg) bgSource = "layout";
     }
-    if (!bg && layoutPath) {
-      const mp = masterOfLayout(layoutPath);
-      if (mp) {
-        bg = parseBgPart(partNode(mp), partRelsFn(mp), path.posix.dirname(mp));
-        if (bg) bgSource = "master";
-      }
+    if (!bg && masterPath) {
+      bg = parseBgPart(partNode(masterPath), partRelsFn(masterPath), path.posix.dirname(masterPath));
+      if (bg) bgSource = "master";
     }
     if (bg && bg.media) {
       mediaUsage.push({ media: bg.media, slide: n, part: slidePath, role: "background",
@@ -265,7 +285,10 @@ function run(args) {
     const usageBefore = mediaUsage.length;
     const spTree = findDesc(partNode(slidePath), "p:spTree");
     const layoutPh = layoutPath ? parsePhLstStyles(partNode(layoutPath)) : {};
-    const ctx = { clrMap, theme, themeFonts, txStyles, masterPh, layoutPh,
+    const actualMasterPh = masterPath ? parsePhLstStyles(partNode(masterPath)) : masterPh;
+    const layoutXfrm = layoutPath ? placeholderTransforms(partNode(layoutPath)) : {};
+    const masterXfrm = masterPath ? placeholderTransforms(partNode(masterPath)) : {};
+    const ctx = { clrMap, theme, themeFonts, txStyles, masterPh: actualMasterPh, layoutPh, layoutXfrm, masterXfrm,
                   tableChain: [txStyles.otherStyle], rels, partNode };
     const res = parseElements(spTree, XFORM_ID, scale, rels, partDir, ctx, counters, mediaUsage, n, slidePath);
     const elements = res.elements;
@@ -286,7 +309,7 @@ function run(args) {
     }
 
     pages.push({
-      slide: n, part: slidePath,
+      slide: n, part: slidePath, layoutPath, masterPath,
       background: (bg ? { ...bg, source: bgSource }
                   : bgPicIdx >= 0 ? { type: "image", media: elements[bgPicIdx].src, source: "full-bleed pic" }
                   : { type: "none" }),
@@ -301,6 +324,7 @@ function run(args) {
   }
 
   // --- usage из layout/master ---
+  const partElements = {};
   const seenParts = new Set();
   for (const [layoutPath, slides] of Object.entries(layoutSlides)) {
     for (const partPath of [layoutPath, masterOfLayout(layoutPath)].filter(Boolean)) {
@@ -311,10 +335,11 @@ function run(args) {
       const partDir = path.posix.dirname(partPath);
       const usageBefore = mediaUsage.length;
       const spTree = findDesc(partNode(partPath), "p:spTree");
-      parseElements(spTree, XFORM_ID, scale, rels, partDir,
-                    { clrMap, theme, themeFonts, txStyles, masterPh, layoutPh: {}, rels, partNode },
+      const parsedPart = parseElements(spTree, XFORM_ID, scale, rels, partDir,
+                    { clrMap, theme, themeFonts, txStyles, masterPh: partPath.includes("/slideMasters/") ? parsePhLstStyles(partNode(partPath)) : masterPh, layoutPh: {}, rels, partNode },
                     { fonts: {}, sizes: new Map(), colors: {}, fills: {}, gradients: {} },
                     mediaUsage, null, partPath);
+      partElements[partPath] = parsedPart.elements;
       const allSlides = [];
       for (const sl of Object.values(layoutSlides)) {
         for (const s of sl) {
@@ -369,19 +394,60 @@ function run(args) {
   }
 
   // --- эффективный фон ---
-  const effBgEl = {};
   const effBgKey = {};
-  for (const p of pages) {
-    const el = p.elements.find((e) => e.mediaClass === "background" && e.coverage !== undefined && e.coverage !== null && e.coverage >= 0.95);
-    if (el && el.src) {
-      effBgEl[p.slide] = el;
-      effBgKey[p.slide] = el.src;
-    } else {
-      const b = p.background;
-      effBgKey[p.slide] = b.media ? b.media
-        : b.type === "solid" ? `solid ${b.color || b.scheme || ""}`.trim()
-        : b.type;
+  const fullBleed = (el) => {
+    const b = el && el.bounds;
+    return Array.isArray(b) && b[0] <= 8 && b[1] <= 8 && b[2] >= 1280 * 0.95 && b[3] >= 720 * 0.95;
+  };
+  const backgroundVisual = (el) => {
+    if (!fullBleed(el)) return null;
+    const source = el.inheritedPart ? `${el.inheritedSource} full-bleed` : "slide full-bleed";
+    if (el.type === "image" && el.src) return { type: "image", media: el.src, source };
+    if (el.type === "shape" && el.fill) {
+      if (el.fill.solid) return { type: "solid", color: el.fill.solid, source };
+      if (el.fill.gradient) return { type: "gradient", gradient: el.fill.gradient, source };
     }
+    return null;
+  };
+  const backgroundKey = (b) => {
+    if (!b) return "none";
+    if (b.media) return b.media;
+    if (b.type === "solid") return `solid ${b.color || b.scheme || ""}`.trim();
+    if (b.type === "gradient") return `gradient ${pyJsonDumps(b.gradient || {}, undefined, true)}`;
+    if (b.type === "theme") return `theme ${b.scheme || b.idx || ""}`.trim();
+    return b.type || "none";
+  };
+  for (const p of pages) {
+    const inherited = [];
+    for (const [partPath, source] of [[p.masterPath, "master"], [p.layoutPath, "layout"]]) {
+      for (const el of partElements[partPath] || []) {
+        if (!el.placeholder) inherited.push({ ...el, inheritedPart: partPath, inheritedSource: source });
+      }
+    }
+    p.layout = p.layoutPath ? path.posix.basename(p.layoutPath).replace(".xml", "") : null;
+    p.kind = slideKind(p, pages[pages.length - 1].slide);
+    let effective = null;
+    let effectiveIdx = -1;
+    const layers = [...inherited, ...p.elements];
+    for (let i = 0; i < layers.length; i++) {
+      const bg = backgroundVisual(layers[i]);
+      if (bg) {
+        effective = bg;
+        effectiveIdx = i;
+      }
+    }
+    const bgEl = effectiveIdx >= 0 ? layers[effectiveIdx] : null;
+    let occludes = false;
+    if (bgEl && !(typeof bgEl.opacity === "number" && bgEl.opacity < 1)) {
+      if (bgEl.type === "image") occludes = !!(mediaMap[bgEl.src] && !mediaMap[bgEl.src].alpha);
+      if (bgEl.type === "shape" && bgEl.fill && bgEl.fill.solid) {
+        const hex = bgEl.fill.solid;
+        occludes = !/^#[0-9A-Fa-f]{8}$/.test(hex) || hex.slice(-2).toUpperCase() === "FF";
+      }
+    }
+    p.inheritedElements = !occludes ? inherited : effectiveIdx < inherited.length ? inherited.slice(effectiveIdx) : [];
+    p.effectiveBackground = effective || p.background;
+    effBgKey[p.slide] = backgroundKey(p.effectiveBackground);
   }
 
   // --- _source.json ---
@@ -555,34 +621,25 @@ function run(args) {
     return "";
   };
 
-  const _slideKind = (p, nMax) => {
-    const els = p.elements;
-    const types = new Set(els.map((el) => el.type));
-    if (types.has("table")) return "table";
-    if (types.has("chart")) return "chart";
-    if (p.slide === 1) return "cover";
-    if (p.slide === nMax) return "closing";
-    if (els.some((el) => el.type === "image" && (el.coverage || 0) >= 0.3)) return "photo";
-    const cards = els.filter((el) => el.type === "shape" && el.shape === "roundRect");
-    if (cards.length >= 3) {
-      const ws = cards.map((el) => Math.round((el.bounds || [0, 0, 0, 0])[2])).sort((a, b) => a - b);
-      if (ws.length && ws[ws.length - 1] - ws[0] <= 60) return "cards";
-    }
-    if (els.length <= 6) return "divider";
-    if (els.some((el) => el.type === "text" && (el.paragraphs || []).some((para) => (para.runs || []).some((r) => (r.sz || 0) >= 40)))) return "stat";
-    return "content";
-  };
-
   md.push("## Contents");
   md.push("");
-  md.push("| # | type | layout | first text | els | T/C |");
-  md.push("|---|---|---|---|---|---|");
+  md.push("| # | type | layout | background | inherited | text styles (color / pt) | first text | els | T/C |");
+  md.push("|---|---|---|---|---|---|---|---|---|");
   for (const p of pages) {
     const types = new Set(p.elements.map((el) => el.type));
     const flags = (types.has("table") ? "T" : "") + (types.has("chart") ? "C" : "");
     let t = tocText(p.elements);
     if ([...t].length > 50) t = [...t].slice(0, 49).join("") + "…";
-    md.push(`| ${p.slide} | ${_slideKind(p, pages[pages.length - 1].slide)} | ${slideLayout[p.slide] || "—"} | ${t.replace(/\|/g, "\\|")} | ${p.elements.length} | ${flags || "—"} |`);
+    const styles = [];
+    for (const el of p.elements) {
+      if (el.type !== "text") continue;
+      const run = (el.paragraphs || []).flatMap((para) => para.runs || []).find((r) => (r.text || "").trim());
+      if (run) styles.push(`${typeof run.color === "string" ? run.color : run.color ? "gradient" : "?"} / ${run.sz || "?"}`);
+      if (styles.length >= 4) break;
+    }
+    const inheritedCount = p.inheritedElements.filter((el) => !backgroundVisual(el)).length;
+    const styleText = styles.join("; ") + (p.elements.filter((el) => el.type === "text").length > styles.length ? "; …" : "");
+    md.push(`| ${p.slide} | ${p.kind} | ${slideLayout[p.slide] || "—"} | ${effBgKey[p.slide]} | ${inheritedCount} | ${styleText || "—"} | ${t.replace(/\|/g, "\\|")} | ${p.elements.length} | ${flags || "—"} |`);
   }
   md.push("");
   md.push("## Style");
@@ -660,18 +717,25 @@ function run(args) {
 
   const archetypes = {};
   for (const p of pages) {
-    (archetypes[effBgKey[p.slide]] = archetypes[effBgKey[p.slide]] || []).push(p.slide);
+    const key = `${effBgKey[p.slide]} · ${p.layout || "—"} · ${p.kind}`;
+    if (!archetypes[key]) archetypes[key] = { slides: [], background: effBgKey[p.slide], layout: p.layout || "—", kind: p.kind };
+    archetypes[key].slides.push(p.slide);
   }
-  md.push("## Layout patterns (geometry variants per background archetype — adapt,");
-  md.push("don't copy 1:1: keep bounds logic, replace texts/colors with your content)");
+  md.push("## Layout patterns (per effective background + layout + type; inherited items already render — do NOT recreate them)");
   md.push("");
   let shown = 0;
-  for (const [k, slides] of Object.entries(archetypes).sort((a, b) => b[1].length - a[1].length)) {
-    if (shown >= 6) break;
-    const rep = pages.find((p) => p.slide === slides[0]);
+  for (const [k, group] of Object.entries(archetypes).sort((a, b) => b[1].slides.length - a[1].slides.length)) {
+    if (shown >= 16) break;
+    const rep = pages.find((p) => p.slide === group.slides[0]);
     if (!rep) continue;
     shown += 1;
-    md.push(`### «${k}» — pattern from slide ${rep.slide} (${rep.elements.length} els)`);
+    md.push(`### «${group.background}» · ${group.layout} · ${group.kind} — pattern from slide ${rep.slide} (${rep.elements.length} els)`);
+    const inheritedDecor = rep.inheritedElements.filter((el) => !backgroundVisual(el));
+    for (const el of inheritedDecor.slice(0, 12)) {
+      const name = el.name ? ` «${el.name}»` : "";
+      md.push(`- inherited ${el.inheritedSource}: ${_slimEl(el)}${name}`);
+    }
+    if (inheritedDecor.length > 12) md.push(`- …${inheritedDecor.length - 12} more inherited`);
     for (const el of rep.elements.slice(0, 12)) md.push(`- ${_slimEl(el)}`);
     if (rep.elements.length > 12) md.push(`- …${rep.elements.length - 12} more`);
     md.push("");
@@ -682,31 +746,33 @@ function run(args) {
   const exSlides = new Set();
   let exHeader = false;
   const mclasses = Object.fromEntries(Object.entries(mediaMap).map(([n, e]) => [n, e.class]));
-  for (const [k, slides] of Object.entries(archetypes).sort((a, b) => b[1].length - a[1].length)) {
+  for (const [k, group] of Object.entries(archetypes).sort((a, b) => b[1].slides.length - a[1].slides.length)) {
     if (exCount >= 5) break;
     const cands = pages.filter((p) =>
-      slides.includes(p.slide) && !exSlides.has(p.slide) &&
+      group.slides.includes(p.slide) && !exSlides.has(p.slide) &&
       !((protoInfo[p.slide] || {}).degraded) &&
+      (p.elements || []).every((el) => Array.isArray(el.bounds)) &&
       !(p.elements || []).some((el) => el.type === "image" && mclasses[path.posix.basename(el.src || "")] === "content"));
     for (const cand of cands) {
-      const ptype = cand.slide === slideOrder[0] ? "cover" : "content"; // oracle: slideOrder[0] — part-path (никогда int) → всегда content
+      const ptype = ["cover", "divider", "closing"].includes(cand.kind) ? cand.kind : "content";
       const ex = typicalExample(cand, ptype, cand.slide, mclasses, (b) => `media/${b}`);
-      if (ex.elements.length < 3) break;
+      if (ex.elements.length < 2) continue;
       const probe = [{ file: "example.json", spec: ex }];
       const [fitHard] = textfitCheck(probe);
-      const [ovHard] = overlapCheck(probe);
+      const [ovHard] = overlapCheck(probe, null, { "example.json": cand.inheritedElements });
       if (fitHard.length || ovHard.length) continue;
       if (!exHeader) {
         md.push("## Примеры слайдов — эталоны стиля этого референса");
         md.push("");
         md.push("Реальные шрифты/цвета/геометрия. Контент — ваш; композиция адаптируется");
         md.push("под контент (check подтвердит вместимость), 1:1 с чужими текстами — плохо.");
+        md.push("Inherited layout/master items intentionally omitted: they already render and must not be recreated.");
         md.push("");
         exHeader = true;
       }
       exCount += 1;
       exSlides.add(cand.slide);
-      md.push(`### proto ${cand.slide} — ${k}`);
+      md.push(`### proto ${cand.slide} — ${group.background} · ${group.layout} · ${group.kind}`);
       md.push("```json");
       md.push(...dumpExampleLines(ex));
       md.push("```");
@@ -721,8 +787,8 @@ function run(args) {
   md.push("");
   md.push("## Archetypes");
   md.push("");
-  for (const [k, slides] of Object.entries(archetypes)) {
-    md.push(`- ${k}: ${slides.length > 1 ? "slides" : "slide"} ${slides.join(", ")}`);
+  for (const [k, group] of Object.entries(archetypes)) {
+    md.push(`- ${group.background} · ${group.layout} · ${group.kind}: ${group.slides.length > 1 ? "slides" : "slide"} ${group.slides.join(", ")}`);
   }
   md.push("");
   const decor = Object.entries(mediaMap).filter(([, e]) => ["decor", "content"].includes(e.class)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);

@@ -175,10 +175,13 @@ at sibling boxes) — apply them as printed.
   time points). Mixed markers («Утро, Задача, Встреча, Вечер» — time of
   day next to activities) or non-ordered theses on a timeline are a
   defect — use cards instead.
-- Every page gets a `proto` — explicit or auto-mapped by build. Only the
-  proto's background is ever inherited, and only in CLONE or in CREATE
-  with `--theme` (nothing else: no texts, no icons, no card shapes);
-  CREATE without `--theme` inherits nothing.
+- Every page gets a `proto` — explicit or auto-mapped by build. In CLONE,
+  and in CREATE with `--theme`, the page inherits its background and
+  non-placeholder layout/master items. CLONE lists them as `inherited` in
+  STYLE.md: they already render — never recreate their cards, icons or
+  accents. Bundled CREATE chooses proto via `templates/default-ref/slides.md`.
+  Source-slide texts/content are not inherited; CREATE without `--theme`
+  inherits nothing.
 
 ## Design floor (enforced by check/build)
 

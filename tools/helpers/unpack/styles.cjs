@@ -40,8 +40,12 @@ function parsePhLstStyles(partRoot) {
         const ph = findDesc(c, "p:ph");
         if (ph !== null) {
           const typ = attrsOf(ph).type || "body";
+          const idx = attrsOf(ph).idx;
           const lst = findDesc(c, "a:lstStyle");
-          if (lst !== null && !(typ in out)) out[typ] = parseLvlStyles(lst);
+          if (lst !== null) {
+            if (idx !== undefined && idx !== null) out[`${typ}#${idx}`] = parseLvlStyles(lst);
+            if (!(typ in out)) out[typ] = parseLvlStyles(lst);
+          }
         }
       } else {
         walk(c);
