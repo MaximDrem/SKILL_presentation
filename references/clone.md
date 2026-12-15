@@ -49,9 +49,9 @@ interpreted).
       «## Contents» with a per-slide `type` column; «## Decor» digest.
       Canvas is ALWAYS **1280×720**, including the STYLE.md patterns —
       never rescale or "convert" coordinates. Use the selected proto row's
-      background and text styles, not the deck-wide color histogram; its
-      Layout pattern lists geometry and items already inherited from
-      layout/master.
+      background and text styles, not the deck-wide color histogram. Its
+      Layout pattern shows which layout/master items to recreate explicitly;
+      only the background is inherited.
    2. only if the intake list contains `thumbs*.png` (unpack ran with
       renders): `read` each with `mode="visual"` — extract exactly two words:
       `rounding=sharp|round` (drives shape `adjustments`: 6000 | 25000)
@@ -121,9 +121,9 @@ interpreted).
 6. **Author pages strictly from plan.md** — one `<deck>/pages/slide-NN.json`
    `write` per reply, back to back (SKILL.md Rules). Grammar: `spec.md` —
    the only file to open beyond this one. Set `"proto": <N>` from the
-   plan on every page — build inherits the proto's background and the
-   non-placeholder layout/master items listed as `inherited` in STYLE.md;
-   never recreate those items (spec.md §2). **Do not set `background` on
+   plan on every page — build inherits ONLY the proto's background. Recreate
+   every card, icon, logo, accent and text explicitly from the proto's
+   Layout pattern and examples (spec.md §2). **Do not set `background` on
    clone pages.** Copied media
    keep the source proportions and scale: downscale to the slot is fine,
    never distort the aspect, never upscale past the file's native px

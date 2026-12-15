@@ -4,11 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Package } = require('../tools/helpers/builder/opc.cjs');
-const { stripSections, sectionMetadataProblems } = require('../tools/helpers/builder/decor.cjs');
+const { stripSections, sectionMetadataProblems, stripLayoutMasterContent, findLocalDeep } = require('../tools/helpers/builder/decor.cjs');
 const { XFORM_ID, parseElements, placeholderTransforms } = require('../tools/helpers/unpack/elements.cjs');
 const { parsePhLstStyles } = require('../tools/helpers/unpack/styles.cjs');
 const { parseXml, findDesc } = require('../tools/helpers/unpack/ooxml.cjs');
-const { overlapCheck } = require('../tools/helpers/builder/overlap.cjs');
+const { sub, NS_A, NS_P, solidFillXml } = require('../tools/helpers/builder/xmlbuild.cjs');
 const { pagesProtoInfo, resolveProtos } = require('../tools/helpers/builder/proto.cjs');
 
 const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
@@ -63,23 +63,38 @@ test('placeholder bounds and text styles inherit by type and idx', () => {
   assert.equal(Number(result.elements[1].paragraphs[0].runs[0].sz), 20);
 });
 
-test('overlap rejects a recreated layout card but allows a different accent', () => {
-  const inherited = [{ type: 'shape', id: 'card', shape: 'roundRect', bounds: [86, 173, 346, 432], fill: { solid: '#FFFFFF' } }];
-  const page = (elements) => [{ file: 'slide-01.json', spec: { elements } }];
-  const duplicate = { type: 'shape', id: 'new-card', shape: 'roundRect', bounds: [86, 190, 346, 414], fill: { solid: '#EEF3F8' } };
-  const [hard] = overlapCheck(page([duplicate]), null, { 'slide-01.json': inherited });
-  assert.equal(hard.length, 1);
-  assert.match(hard[0].msg, /дублирует унаследованную/);
-  const accent = { type: 'shape', id: 'accent', shape: 'rect', bounds: [120, 200, 60, 8], fill: { solid: '#FF6B4A' } };
-  const [clean] = overlapCheck(page([accent]), null, { 'slide-01.json': inherited });
-  assert.deepEqual(clean, []);
+test('layout/master cleanup keeps only backgrounds and placeholders', () => {
+  const pkg = Package.load(fs.readFileSync(path.join(__dirname, '../templates/default_dark.pptx')));
+  const layout = pkg.parts.get('/ppt/slideLayouts/slideLayout2.xml');
+  const tree = findLocalDeep(layout.xmlEl, 'spTree');
+  const addShape = (name, x, y, cx, cy, placeholder) => {
+    const sp = sub(tree, NS_P, 'sp');
+    const nv = sub(sp, NS_P, 'nvSpPr');
+    sub(nv, NS_P, 'cNvPr', { id: 900, name });
+    sub(nv, NS_P, 'cNvSpPr');
+    const nvPr = sub(nv, NS_P, 'nvPr');
+    if (placeholder) sub(nvPr, NS_P, 'ph', { type: 'body', idx: 99 });
+    const spPr = sub(sp, NS_P, 'spPr');
+    const xfrm = sub(spPr, NS_A, 'xfrm');
+    sub(xfrm, NS_A, 'off', { x, y });
+    sub(xfrm, NS_A, 'ext', { cx, cy });
+    solidFillXml(spPr, '#FFFFFF');
+  };
+  addShape('agent-card', 1000, 1000, 500000, 500000, false);
+  addShape('background-shape', 0, 0, 12192000, 6858000, false);
+  addShape('placeholder-body', 1000, 1000, 500000, 500000, true);
+  assert.ok(stripLayoutMasterContent(pkg) > 0);
+  const names = [...tree.iter()].filter((n) => n.local === 'cNvPr').map((n) => n.attrs.get('name'));
+  assert.ok(!names.includes('agent-card'));
+  assert.ok(names.includes('background-shape'));
+  assert.ok(names.includes('placeholder-body'));
 });
 
 test('proto metadata uses effective background and semantic auto-mapping', () => {
   const atlas = {
-    1: { kind: 'cover', layout: 'slideLayout1', effectiveBackground: { type: 'image', media: 'dark.jpg' }, elements: [], inheritedElements: [], coverageReport: { unrecognized: [] } },
-    2: { kind: 'content', layout: 'slideLayout2', effectiveBackground: { type: 'solid', color: '#FFFFFF' }, elements: [], inheritedElements: [], coverageReport: { unrecognized: [] } },
-    3: { kind: 'divider', layout: 'slideLayout3', effectiveBackground: { type: 'image', media: 'section.jpg' }, elements: [], inheritedElements: [], coverageReport: { unrecognized: [] } },
+    1: { kind: 'cover', layout: 'slideLayout1', effectiveBackground: { type: 'image', media: 'dark.jpg' }, elements: [], layoutElements: [], coverageReport: { unrecognized: [] } },
+    2: { kind: 'content', layout: 'slideLayout2', effectiveBackground: { type: 'solid', color: '#FFFFFF' }, elements: [], layoutElements: [], coverageReport: { unrecognized: [] } },
+    3: { kind: 'divider', layout: 'slideLayout3', effectiveBackground: { type: 'image', media: 'section.jpg' }, elements: [], layoutElements: [], coverageReport: { unrecognized: [] } },
   };
   const info = pagesProtoInfo(atlas);
   assert.equal(info[1].arch, 'dark.jpg');

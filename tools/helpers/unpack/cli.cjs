@@ -401,7 +401,7 @@ function run(args) {
   };
   const backgroundVisual = (el) => {
     if (!fullBleed(el)) return null;
-    const source = el.inheritedPart ? `${el.inheritedSource} full-bleed` : "slide full-bleed";
+    const source = el.sourcePart ? `${el.sourceLevel} full-bleed` : "slide full-bleed";
     if (el.type === "image" && el.src) return { type: "image", media: el.src, source };
     if (el.type === "shape" && el.fill) {
       if (el.fill.solid) return { type: "solid", color: el.fill.solid, source };
@@ -418,17 +418,17 @@ function run(args) {
     return b.type || "none";
   };
   for (const p of pages) {
-    const inherited = [];
+    const layoutItems = [];
     for (const [partPath, source] of [[p.masterPath, "master"], [p.layoutPath, "layout"]]) {
       for (const el of partElements[partPath] || []) {
-        if (!el.placeholder) inherited.push({ ...el, inheritedPart: partPath, inheritedSource: source });
+        if (!el.placeholder) layoutItems.push({ ...el, sourcePart: partPath, sourceLevel: source });
       }
     }
     p.layout = p.layoutPath ? path.posix.basename(p.layoutPath).replace(".xml", "") : null;
     p.kind = slideKind(p, pages[pages.length - 1].slide);
     let effective = null;
     let effectiveIdx = -1;
-    const layers = [...inherited, ...p.elements];
+    const layers = [...layoutItems, ...p.elements];
     for (let i = 0; i < layers.length; i++) {
       const bg = backgroundVisual(layers[i]);
       if (bg) {
@@ -445,7 +445,7 @@ function run(args) {
         occludes = !/^#[0-9A-Fa-f]{8}$/.test(hex) || hex.slice(-2).toUpperCase() === "FF";
       }
     }
-    p.inheritedElements = !occludes ? inherited : effectiveIdx < inherited.length ? inherited.slice(effectiveIdx) : [];
+    p.layoutElements = !occludes ? layoutItems : effectiveIdx < layoutItems.length ? layoutItems.slice(effectiveIdx) : [];
     p.effectiveBackground = effective || p.background;
     effBgKey[p.slide] = backgroundKey(p.effectiveBackground);
   }
@@ -623,7 +623,7 @@ function run(args) {
 
   md.push("## Contents");
   md.push("");
-  md.push("| # | type | layout | background | inherited | text styles (color / pt) | first text | els | T/C |");
+  md.push("| # | type | layout | background | layout/master items | text styles (color / pt) | first text | els | T/C |");
   md.push("|---|---|---|---|---|---|---|---|---|");
   for (const p of pages) {
     const types = new Set(p.elements.map((el) => el.type));
@@ -637,9 +637,9 @@ function run(args) {
       if (run) styles.push(`${typeof run.color === "string" ? run.color : run.color ? "gradient" : "?"} / ${run.sz || "?"}`);
       if (styles.length >= 4) break;
     }
-    const inheritedCount = p.inheritedElements.filter((el) => !backgroundVisual(el)).length;
+    const layoutItemCount = p.layoutElements.filter((el) => !backgroundVisual(el)).length;
     const styleText = styles.join("; ") + (p.elements.filter((el) => el.type === "text").length > styles.length ? "; …" : "");
-    md.push(`| ${p.slide} | ${p.kind} | ${slideLayout[p.slide] || "—"} | ${effBgKey[p.slide]} | ${inheritedCount} | ${styleText || "—"} | ${t.replace(/\|/g, "\\|")} | ${p.elements.length} | ${flags || "—"} |`);
+    md.push(`| ${p.slide} | ${p.kind} | ${slideLayout[p.slide] || "—"} | ${effBgKey[p.slide]} | ${layoutItemCount} | ${styleText || "—"} | ${t.replace(/\|/g, "\\|")} | ${p.elements.length} | ${flags || "—"} |`);
   }
   md.push("");
   md.push("## Style");
@@ -721,7 +721,7 @@ function run(args) {
     if (!archetypes[key]) archetypes[key] = { slides: [], background: effBgKey[p.slide], layout: p.layout || "—", kind: p.kind };
     archetypes[key].slides.push(p.slide);
   }
-  md.push("## Layout patterns (per effective background + layout + type; inherited items already render — do NOT recreate them)");
+  md.push("## Layout patterns (background is inherited; layout/master items below are examples to recreate explicitly)");
   md.push("");
   let shown = 0;
   for (const [k, group] of Object.entries(archetypes).sort((a, b) => b[1].slides.length - a[1].slides.length)) {
@@ -730,12 +730,12 @@ function run(args) {
     if (!rep) continue;
     shown += 1;
     md.push(`### «${group.background}» · ${group.layout} · ${group.kind} — pattern from slide ${rep.slide} (${rep.elements.length} els)`);
-    const inheritedDecor = rep.inheritedElements.filter((el) => !backgroundVisual(el));
-    for (const el of inheritedDecor.slice(0, 12)) {
+    const layoutDecor = rep.layoutElements.filter((el) => !backgroundVisual(el));
+    for (const el of layoutDecor.slice(0, 12)) {
       const name = el.name ? ` «${el.name}»` : "";
-      md.push(`- inherited ${el.inheritedSource}: ${_slimEl(el)}${name}`);
+      md.push(`- ${el.sourceLevel}: ${_slimEl(el)}${name}`);
     }
-    if (inheritedDecor.length > 12) md.push(`- …${inheritedDecor.length - 12} more inherited`);
+    if (layoutDecor.length > 12) md.push(`- …${layoutDecor.length - 12} more layout/master items`);
     for (const el of rep.elements.slice(0, 12)) md.push(`- ${_slimEl(el)}`);
     if (rep.elements.length > 12) md.push(`- …${rep.elements.length - 12} more`);
     md.push("");
@@ -746,27 +746,43 @@ function run(args) {
   const exSlides = new Set();
   let exHeader = false;
   const mclasses = Object.fromEntries(Object.entries(mediaMap).map(([n, e]) => [n, e.class]));
+  const exampleElements = (cand) => {
+    const used = new Set();
+    const decor = cand.layoutElements.filter((el) => !backgroundVisual(el));
+    return [...decor, ...cand.elements].map((el) => {
+      const out = { ...el };
+      if (el.id !== undefined && el.id !== null) {
+        const base = el.sourceLevel ? `${el.sourceLevel}-${el.id}` : String(el.id);
+        let id = base, suffix = 2;
+        while (used.has(id)) id = `${base}-${suffix++}`;
+        used.add(id);
+        out.id = id;
+      }
+      return out;
+    });
+  };
   for (const [k, group] of Object.entries(archetypes).sort((a, b) => b[1].slides.length - a[1].slides.length)) {
     if (exCount >= 5) break;
     const cands = pages.filter((p) =>
       group.slides.includes(p.slide) && !exSlides.has(p.slide) &&
       !((protoInfo[p.slide] || {}).degraded) &&
-      (p.elements || []).every((el) => Array.isArray(el.bounds)) &&
+      [...(p.elements || []), ...(p.layoutElements || []).filter((el) => !backgroundVisual(el))].every((el) => Array.isArray(el.bounds)) &&
       !(p.elements || []).some((el) => el.type === "image" && mclasses[path.posix.basename(el.src || "")] === "content"));
     for (const cand of cands) {
       const ptype = ["cover", "divider", "closing"].includes(cand.kind) ? cand.kind : "content";
-      const ex = typicalExample(cand, ptype, cand.slide, mclasses, (b) => `media/${b}`);
+      const examplePage = { ...cand, elements: exampleElements(cand) };
+      const ex = typicalExample(examplePage, ptype, cand.slide, mclasses, (b) => `media/${b}`);
       if (ex.elements.length < 2) continue;
       const probe = [{ file: "example.json", spec: ex }];
       const [fitHard] = textfitCheck(probe);
-      const [ovHard] = overlapCheck(probe, null, { "example.json": cand.inheritedElements });
+      const [ovHard] = overlapCheck(probe);
       if (fitHard.length || ovHard.length) continue;
       if (!exHeader) {
         md.push("## Примеры слайдов — эталоны стиля этого референса");
         md.push("");
         md.push("Реальные шрифты/цвета/геометрия. Контент — ваш; композиция адаптируется");
         md.push("под контент (check подтвердит вместимость), 1:1 с чужими текстами — плохо.");
-        md.push("Inherited layout/master items intentionally omitted: they already render and must not be recreated.");
+        md.push("Only the background is inherited. Layout/master decor is included in these examples: author it explicitly, do not expect PowerPoint to render it for you.");
         md.push("");
         exHeader = true;
       }

@@ -17,7 +17,7 @@ const { validate } = require("./validate.cjs");
 const { renderAndThumbs } = require("../render.cjs");
 const { Package, Part, CT, RT, findLocal, svgMediaParts } = require("./opc.cjs");
 const { px: pxEmu } = require("./elhelpers.cjs");
-const { copyDecor, deleteSlide, stripSections, sectionMetadataProblems } = require("./decor.cjs");
+const { copyDecor, deleteSlide, stripLayoutMasterContent, stripSections, sectionMetadataProblems } = require("./decor.cjs");
 const { mk, sub, findL, removeL, solidFillXml, gradFillXml, NS_A, NS_P } = require("./xmlbuild.cjs");
 const { CH255 } = require("./srgb_luma_table.cjs");
 
@@ -351,12 +351,10 @@ function _collect(args, needOut, cmd) {
     }
   }
   const underlays = {};
-  const inheritedByPage = {};
   for (const m of protos) {
     const meta = protoInfo[m.proto] || {};
     const arch = meta.arch || "";
     const bg = meta.background || {};
-    inheritedByPage[m.file] = _list(meta.inheritedElements);
     let rgb = null;
     const solid = bg.type === "solid" ? bg.color : arch.startsWith("solid #") ? arch.slice(7) : null;
     if (solid) rgb = _parseHex(solid);
@@ -381,10 +379,10 @@ function _collect(args, needOut, cmd) {
     }
     if (rgb !== null) underlays[m.file] = rgb;
   }
-  const [qaHard, qaWarn] = qaWarnings(pages, underlays, a.projectDir, inheritedByPage);
-  const [ovHard, ovWarn] = overlapCheck(pages, underlays, inheritedByPage);
+  const [qaHard, qaWarn] = qaWarnings(pages, underlays, a.projectDir);
+  const [ovHard, ovWarn] = overlapCheck(pages, underlays);
   const [rdHard, rdWarn] = readability(pages);
-  const cfHard = cardFit(pages, inheritedByPage);
+  const cfHard = cardFit(pages);
   const [genHard] = cloneMediaCheck(a, pages, atlasDir);
   failures = failures.concat(qaHard).concat(ovHard).concat(rdHard).concat(cfHard).concat(genHard);
   const warnings = [
@@ -605,6 +603,7 @@ async function run(args) {
     // донорские лэйауты несут декор за холстом — в PowerPoint он виден
     // как мусор вокруг слайда; вычищаем полностью невидимые элементы
     stripOffcanvasDecor(pkg);
+    stripLayoutMasterContent(pkg);
     // порядок слайдов — как в presentation.xml
     const pres = pkg.parts.get("/ppt/presentation.xml");
     const sldIdLst = findLocal(pres.xmlEl, "sldIdLst");

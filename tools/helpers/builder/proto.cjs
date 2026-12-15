@@ -26,7 +26,7 @@ function pagesProtoInfo(atlasByNo) {
       kind: p.kind || null,
       layout: p.layout || null,
       background: p.effectiveBackground || p.background || null,
-      inheritedElements: _list(p.inheritedElements),
+      layoutElements: _list(p.layoutElements),
       usableBounds: _list(p.elements).every((e) => !_obj(e) || Array.isArray(e.bounds)),
       degraded: Array.isArray(un) && un.length ? un : null,
       table: types.has("table"),

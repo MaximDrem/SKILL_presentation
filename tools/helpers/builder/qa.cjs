@@ -165,7 +165,7 @@ function tableFillMismatches(slideXml, item) {
   return failures;
 }
 
-function qaWarnings(pages, underlays = null, projectDir = null, inheritedByPage = null) {
+function qaWarnings(pages, underlays = null, projectDir = null) {
   const hard = [], warns = [];
   const gradAlphas = new Map(); // alpha -> {pages: [], n: int}
   for (const item of pages) {
@@ -179,7 +179,7 @@ function qaWarnings(pages, underlays = null, projectDir = null, inheritedByPage 
     if (bgRgb === null && underlays) bgRgb = underlays[item.file] ?? null;
     const shapes = [];
     if (bgRgb !== null && bgRgb !== undefined) {
-      for (const el of [..._list(inheritedByPage && inheritedByPage[item.file]), ..._list(spec.elements)]) {
+      for (const el of _list(spec.elements)) {
         if (!_obj(el) || el.type !== "shape" || !el.bounds) continue;
         const comp = [];
         for (const [, hexs] of _fills(el)) {
@@ -475,12 +475,12 @@ function _glyphRect(el) {
   return [gx, gy, gw, gh];
 }
 
-function cardFit(pages, inheritedByPage = null) {
+function cardFit(pages) {
   const hard = [];
   const _ex = (t) => [...String(t || "")].slice(0, 25).join("");
   for (const item of pages) {
     const cards = [];
-    for (const el of [..._list(inheritedByPage && inheritedByPage[item.file]), ..._list(item.spec.elements)]) {
+    for (const el of _list(item.spec.elements)) {
       if (!_cardVisible(el)) continue;
       const b = el.bounds;
       if (b[2] >= CARD_FULLPAGE[0] && b[3] >= CARD_FULLPAGE[1]) continue;

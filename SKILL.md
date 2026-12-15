@@ -175,13 +175,12 @@ at sibling boxes) — apply them as printed.
   time points). Mixed markers («Утро, Задача, Встреча, Вечер» — time of
   day next to activities) or non-ordered theses on a timeline are a
   defect — use cards instead.
-- Every page gets a `proto` — explicit or auto-mapped by build. In CLONE,
-  and in CREATE with `--theme`, the page inherits its background and
-  non-placeholder layout/master items. CLONE lists them as `inherited` in
-  STYLE.md: they already render — never recreate their cards, icons or
-  accents. Bundled CREATE chooses proto via `templates/default-ref/slides.md`.
-  Source-slide texts/content are not inherited; CREATE without `--theme`
-  inherits nothing.
+- Every page gets a `proto` — explicit or auto-mapped by build. Only its
+  background is inherited, in CLONE or in CREATE with `--theme`. All cards,
+  icons, logos, accents and texts are authored explicitly in page-specs;
+  STYLE.md shows layout/master items as examples to recreate, not as items
+  that PowerPoint renders for you. Bundled CREATE chooses proto via
+  `templates/default-ref/slides.md`; CREATE without `--theme` inherits nothing.
 
 ## Design floor (enforced by check/build)
 

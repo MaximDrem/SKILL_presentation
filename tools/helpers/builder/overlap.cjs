@@ -175,15 +175,10 @@ function _firstTextRgb(el) {
   return null;
 }
 
-function overlapCheck(pages, underlays = null, inheritedByPage = null) {
+function overlapCheck(pages, underlays = null) {
   const hard = [], warn = [];
   for (const item of pages) {
-    const ownEls = _list(item.spec.elements).filter((e) => _obj(e) && Array.isArray(e.bounds) && e.bounds.length === 4);
-    const ownSet = new Set(ownEls);
-    const inheritedEls = _list(inheritedByPage && inheritedByPage[item.file])
-      .filter((e) => _obj(e) && Array.isArray(e.bounds) && e.bounds.length === 4)
-      .map((e, en) => ({ ...e, id: `inherited:${e.id || e.name || en + 1}` }));
-    const els = [...inheritedEls, ...ownEls];
+    const els = _list(item.spec.elements).filter((e) => _obj(e) && Array.isArray(e.bounds) && e.bounds.length === 4);
     const texts = els.map((e, en) => [`el${en}`, e]).filter(([, e]) => e.type === "text");
     const images = els.map((e, en) => [`el${en}`, e]).filter(([, e]) => e.type === "image" && !_isBgImage(e));
     const boxes = els.map((el, en) => [el.id || `#${en + 1}`, el, _effBox(el)]);
@@ -194,7 +189,6 @@ function overlapCheck(pages, underlays = null, inheritedByPage = null) {
       for (let j = i + 1; j < boxes.length; j++) {
         const [aid, elA, a] = boxes[i];
         const [bid, elB, b] = boxes[j];
-        if (!ownSet.has(elA) && !ownSet.has(elB)) continue;
         if (elA.bleed === true || elB.bleed === true) continue;
         const isTextPair = textSet.has(elA) && textSet.has(elB);
         const isTextImage = (textSet.has(elA) !== textSet.has(elB)) && (imageSet.has(elA) || imageSet.has(elB));
@@ -238,7 +232,7 @@ function overlapCheck(pages, underlays = null, inheritedByPage = null) {
       if (frgb === null || sh.bleed === true) continue;
       const [sx, sy, sw, shh] = sh.bounds;
       for (const [ti, t] of els.map((e, en) => [en, e]).filter(([, e]) => e.type === "text")) {
-        if ((!ownSet.has(sh) && !ownSet.has(t)) || t.bleed === true) continue;
+        if (t.bleed === true) continue;
         const tb = _effBox(t);
         if (tb[0] === tb[2]) continue;
         const ix0 = Math.max(sx, tb[0]), iy0 = Math.max(sy, tb[1]);
@@ -275,7 +269,7 @@ function overlapCheck(pages, underlays = null, inheritedByPage = null) {
     // лежать под своим текстом), а рендер-verify клипует только по краям
     // слайда — вылезание за карточку было невидимо для обоих слоёв проверки.
     const cardShapes = els.filter((e) => e.type === "shape" && e.bleed !== true);
-    for (const [ti, t] of els.map((e, en) => [en, e]).filter(([, e]) => ownSet.has(e) && e.type === "text")) {
+    for (const [ti, t] of els.map((e, en) => [en, e]).filter(([, e]) => e.type === "text")) {
       if (t.bleed === true) continue;
       const c = _containerOf(t, cardShapes);
       if (!c) continue;
@@ -303,23 +297,6 @@ function overlapCheck(pages, underlays = null, inheritedByPage = null) {
                   msg: `[HARD] текст «${_label(t)}» (${tid}) вылезает за свою плашку (${sid}): ${edges.join(", ")} — ${opts.join(" ИЛИ ")}` });
     }
 
-    for (const own of ownEls) {
-      if (own.type !== "shape" || own.bleed === true) continue;
-      const [x, y, w, h] = own.bounds;
-      for (const inherited of inheritedEls) {
-        if (inherited.type !== "shape" || inherited.shape !== own.shape || inherited.bleed === true) continue;
-        const [sx, sy, sw, sh] = inherited.bounds;
-        const iw = Math.max(0, Math.min(x + w, sx + sw) - Math.max(x, sx));
-        const ih = Math.max(0, Math.min(y + h, sy + sh) - Math.max(y, sy));
-        const overlapShare = iw * ih / Math.min(w * h, sw * sh);
-        const similarSize = Math.max(w / sw, sw / w) <= 1.4 && Math.max(h / sh, sh / h) <= 1.4;
-        if (overlapShare < 0.5 || !similarSize) continue;
-        const eid = own.id || `bounds=[${own.bounds.map(String).join(", ")}]`;
-        hard.push({ page: item.file, el: eid,
-                    action: `уберите дублирующую фигуру — ${inherited.id} уже присутствует в layout`,
-                    msg: `[HARD] фигура ${eid} дублирует унаследованную ${inherited.id} (${own.shape}, пересечение ${pyFixed(overlapShare * 100, 0)}%): элементы layout/master уже рендерятся и не должны создаваться повторно` });
-      }
-    }
   }
   return [hard, warn];
 }

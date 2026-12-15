@@ -122,6 +122,53 @@ function findLocalDeep(el, local) {
   return null;
 }
 
+function hasPlaceholder(node) {
+  for (const child of node.children) {
+    if (child instanceof El && /^nv(Sp|Pic|GrpSp|GraphicFrame|CxnSp)Pr$/.test(child.local)) {
+      return findLocalDeep(child, "ph") !== null;
+    }
+  }
+  return false;
+}
+
+function isFullBleedBackground(node, W, H) {
+  if (!(node instanceof El) || !["sp", "pic"].includes(node.local)) return false;
+  const xfrm = findLocalDeep(node, "xfrm");
+  const off = xfrm ? findLocalDeep(xfrm, "off") : null;
+  const ext = xfrm ? findLocalDeep(xfrm, "ext") : null;
+  if (!off || !ext) return false;
+  const x = Number(off.attrs.get("x")), y = Number(off.attrs.get("y"));
+  const cx = Number(ext.attrs.get("cx")), cy = Number(ext.attrs.get("cy"));
+  if (![x, y, cx, cy].every(Number.isFinite) || cx <= 0 || cy <= 0) return false;
+  if (x > W / 1280 * 8 || y > H / 720 * 8 || cx < W * 0.95 || cy < H * 0.95) return false;
+  if (node.local === "pic") return true;
+  for (const child of node.iter()) {
+    if (child instanceof El && child.local === "t" && child.children.some((c) => typeof c === "string" && c.trim())) return false;
+  }
+  const spPr = findL(node, "spPr");
+  return !!(spPr && (findL(spPr, "solidFill") || findL(spPr, "gradFill")));
+}
+
+function stripLayoutMasterContent(pkg) {
+  const pres = pkg.parts.get("/ppt/presentation.xml");
+  const sldSz = findLocalDeep(pres.xmlEl, "sldSz");
+  const W = parseInt(sldSz.attrs.get("cx"), 10);
+  const H = parseInt(sldSz.attrs.get("cy"), 10);
+  let removed = 0;
+  for (const part of pkg.parts.values()) {
+    if (!part.xmlEl || !/\/ppt\/(slideLayouts|slideMasters)\//.test(part.partname)) continue;
+    const tree = findLocalDeep(part.xmlEl, "spTree");
+    if (!tree) continue;
+    tree.children = tree.children.filter((node) => {
+      if (!(node instanceof El) || !["sp", "pic", "cxnSp", "grpSp", "graphicFrame"].includes(node.local)) return true;
+      if (hasPlaceholder(node) || isFullBleedBackground(node, W, H)) return true;
+      removed += 1;
+      return false;
+    });
+  }
+  return removed;
+}
+
 const SECTION_EXT_URI = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
 const NS_P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 
@@ -174,4 +221,4 @@ function sectionMetadataProblems(pkg) {
   return [...new Set(problems)];
 }
 
-module.exports = { copyDecor, deleteSlide, layoutMediaNames, picMediaName, remapRels, removeBg, findLocalDeep, stripSections, sectionMetadataProblems };
+module.exports = { copyDecor, deleteSlide, layoutMediaNames, picMediaName, remapRels, removeBg, findLocalDeep, stripLayoutMasterContent, isFullBleedBackground, stripSections, sectionMetadataProblems };
